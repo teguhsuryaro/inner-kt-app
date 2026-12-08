@@ -1,0 +1,1086 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import {
+  ArrowLeftRight,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Fuel,
+  Loader2,
+  Percent,
+  Play,
+  Tag,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import { useBranch } from "@/contexts/branch-context";
+import {
+  ASAL_PEMESANAN,
+  ASAL_PEMESANAN_LABEL,
+  JENIS_DISKON_LABEL,
+  PEMBAGIAN_HASIL,
+  STATUS_PEMESANAN_LABEL,
+  USER_ROLES,
+  type StatusPemesanan,
+} from "@/lib/constants";
+import { formatRupiah, formatTanggalLengkap } from "@/lib/formatters";
+import {
+  computePoolAllocations,
+  generatePembagianHasil,
+  hitungProporsiBensin,
+  type ProdukRevenueInput,
+} from "@/lib/finance-utils";
+import type { Karyawan, Pemesanan } from "@/types/database";
+import { NotaModal } from "@/components/modals/nota-modal";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  DiskonModal,
+  type DiskonTargetPemesanan,
+} from "@/components/modals/diskon-modal";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+interface TransaksiRow extends Pemesanan {
+  customer?: { nama: string; kontak: string | null } | null;
+  cabang?: {
+    nama_cabang: string;
+    persen_gaji?: number | null;
+    persen_dividen?: number | null;
+    persen_kas?: number | null;
+  } | null;
+  pemesanan_item?: Array<{
+    produk_id: string;
+    subtotal: number;
+    produk?: { nama_produk: string } | null;
+  }>;
+}
+
+export default function TransaksiPage() {
+  const router = useRouter();
+  const { selectedBranchId, userProfile } = useBranch();
+  const canManage =
+    userProfile?.role === USER_ROLES.OWNER ||
+    userProfile?.role === USER_ROLES.ADMIN_CABANG;
+
+  const [rows, setRows] = useState<TransaksiRow[]>([]);
+  const [karyawanList, setKaryawanList] = useState<Karyawan[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [asalFilter, setAsalFilter] = useState<string>("all");
+  const [loading, setLoading] = useState(true);
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [startTarget, setStartTarget] = useState<TransaksiRow | null>(null);
+
+  // Dialog konfirmasi selesai + input pengurang biaya (bensin/parkir)
+  const [finishTarget, setFinishTarget] = useState<TransaksiRow | null>(null);
+  const [existingExpenseTotal, setExistingExpenseTotal] = useState(0);
+  const [bensinStr, setBensinStr] = useState("");
+  const [bensinPenerimaId, setBensinPenerimaId] = useState("");
+  const [parkirStr, setParkirStr] = useState("");
+  const [biayaKet, setBiayaKet] = useState("");
+  const [tanggalSelesaiCatat, setTanggalSelesaiCatat] = useState(
+    new Date().toISOString().slice(0, 10)
+  );
+  const [finishing, setFinishing] = useState(false);
+  const [missingOwnershipProducts, setMissingOwnershipProducts] = useState<
+    string[]
+  >([]);
+  const [checkingOwnership, setCheckingOwnership] = useState(false);
+  const [notaPemesananId, setNotaPemesananId] = useState<string | null>(null);
+
+  // Modal Atur Diskon
+  const [diskonTarget, setDiskonTarget] =
+    useState<DiskonTargetPemesanan | null>(null);
+
+  const fetchTransaksi = useCallback(async () => {
+    setLoading(true);
+    const supabase = createClient();
+    let query = supabase
+      .from("pemesanan")
+      .select(
+        "*, customer(nama, kontak), cabang(nama_cabang, persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, subtotal, produk(nama_produk))"
+      )
+      .in("status", ["sudah_dp", "berlangsung", "selesai"])
+      .order("tanggal_mulai", { ascending: false });
+
+    let kQuery = supabase
+      .from("karyawan")
+      .select("*")
+      .eq("is_active", true)
+      .order("nama_karyawan", { ascending: true });
+
+    if (selectedBranchId !== "all") {
+      query = query.eq("cabang_id", selectedBranchId);
+      kQuery = kQuery.eq("cabang_id", selectedBranchId);
+    }
+
+    const [{ data, error }, { data: kData }] = await Promise.all([
+      query,
+      kQuery,
+    ]);
+
+    if (error) {
+      toast.error("Gagal memuat transaksi: " + error.message);
+    } else {
+      setRows((data ?? []) as unknown as TransaksiRow[]);
+    }
+    setKaryawanList((kData ?? []) as Karyawan[]);
+    setLoading(false);
+  }, [selectedBranchId]);
+
+  useEffect(() => {
+    fetchTransaksi();
+  }, [fetchTransaksi]);
+
+  const finishBranchEmployees = useMemo(() => {
+    if (!finishTarget) return [];
+    return karyawanList.filter((k) => k.cabang_id === finishTarget.cabang_id);
+  }, [karyawanList, finishTarget]);
+
+  const bensinNum = Math.max(0, Number(bensinStr) || 0);
+  const parkirNum = Math.max(0, Number(parkirStr) || 0);
+  const totalPengurangBaru = bensinNum + parkirNum;
+  const totalPengurangSemua = existingExpenseTotal + totalPengurangBaru;
+  const finishKotor = finishTarget ? Number(finishTarget.total_biaya || 0) : 0;
+  const finishDasarBersih = Math.max(0, finishKotor - totalPengurangSemua);
+  const finishPengurangMelebihi =
+    finishKotor > 0 && totalPengurangSemua > finishKotor;
+
+  async function openFinishDialog(row: TransaksiRow) {
+    setFinishTarget(row);
+    setBensinStr("");
+    setParkirStr("");
+    setBiayaKet("");
+    setTanggalSelesaiCatat(
+      row.tanggal_selesai
+        ? row.tanggal_selesai.slice(0, 10)
+        : new Date().toISOString().slice(0, 10)
+    );
+    const firstEmp =
+      karyawanList.find((k) => k.cabang_id === row.cabang_id)?.id ?? "";
+    setBensinPenerimaId(firstEmp);
+    setExistingExpenseTotal(0);
+    setMissingOwnershipProducts([]);
+
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("pengeluaran")
+      .select("nominal")
+      .eq("pemesanan_id", row.id);
+    const totalLinked = (data ?? []).reduce(
+      (sum, e) => sum + Number((e as { nominal: number }).nominal || 0),
+      0
+    );
+    setExistingExpenseTotal(totalLinked);
+
+    // Validasi kepemilikan aset 100% untuk produk bernilai > 0
+    const activeItems = (row.pemesanan_item ?? []).filter(
+      (it) => Number(it.subtotal || 0) > 0
+    );
+    if (Number(row.total_biaya || 0) > 0 && activeItems.length > 0) {
+      setCheckingOwnership(true);
+      const produkIds = Array.from(new Set(activeItems.map((i) => i.produk_id)));
+      const { data: ownData } = await supabase
+        .from("kepemilikan_aset")
+        .select("produk_id, persentase")
+        .in("produk_id", produkIds);
+
+      const pctByProd = new Map<string, number>();
+      for (const o of (ownData ?? []) as Array<{
+        produk_id: string;
+        persentase: number;
+      }>) {
+        pctByProd.set(
+          o.produk_id,
+          (pctByProd.get(o.produk_id) ?? 0) + Number(o.persentase || 0)
+        );
+      }
+
+      const missing: string[] = [];
+      for (const pid of produkIds) {
+        const totalPct = pctByProd.get(pid) ?? 0;
+        if (totalPct < 99.99) {
+          const nama =
+            activeItems.find((i) => i.produk_id === pid)?.produk?.nama_produk ??
+            "Produk";
+          missing.push(`${nama} (${totalPct.toFixed(0)}%)`);
+        }
+      }
+      setMissingOwnershipProducts(missing);
+      setCheckingOwnership(false);
+    }
+  }
+
+  async function handleStartRental(row: TransaksiRow) {
+    setProcessingId(row.id);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from("pemesanan")
+      .update({ status: "berlangsung" })
+      .eq("id", row.id);
+
+    setProcessingId(null);
+    setStartTarget(null);
+    if (error) {
+      toast.error("Gagal memulai penyewaan: " + error.message);
+      return;
+    }
+
+    toast.success(
+      `Serah terima barang ${row.kode_pemesanan} dicatat (Berlangsung).`
+    );
+    await fetchTransaksi();
+  }
+
+  async function handleConfirmFinish() {
+    if (!finishTarget) return;
+    const sisaFinish = Math.max(
+      0,
+      Number(finishTarget.total_biaya) - Number(finishTarget.total_dibayar)
+    );
+    if (Number(finishTarget.total_biaya) > 0 && sisaFinish > 0) {
+      toast.error(
+        `Transaksi belum lunas (kurang ${formatRupiah(sisaFinish)}). Lunasi dulu di menu Pembayaran sebelum menyelesaikan transaksi.`
+      );
+      return;
+    }
+    if (missingOwnershipProducts.length > 0) {
+      toast.error(
+        `Atur kepemilikan aset hingga 100% terlebih dahulu untuk: ${missingOwnershipProducts.join(", ")}`
+      );
+      return;
+    }
+    if (bensinNum > 0 && !bensinPenerimaId) {
+      toast.error(
+        "Pilih karyawan penerima bensin (wajib jika biaya bensin diisi)."
+      );
+      return;
+    }
+    if (finishPengurangMelebihi) {
+      toast.error(
+        `Total pengurang biaya (${formatRupiah(totalPengurangSemua)}) tidak boleh melebihi total transaksi (${formatRupiah(finishKotor)}).`
+      );
+      return;
+    }
+
+    setFinishing(true);
+    const supabase = createClient();
+    const effectiveFinishDate =
+      tanggalSelesaiCatat || new Date().toISOString().slice(0, 10);
+    const isSponsorZero = finishKotor === 0;
+
+    // 1. Catat pengeluaran bensin transaksi (bila diisi) + alokasi proporsional produknya
+    if (bensinNum > 0) {
+      const { data: bensinExp, error: bensinErr } = await supabase
+        .from("pengeluaran")
+        .insert({
+          cabang_id: finishTarget.cabang_id,
+          pemesanan_id: finishTarget.id,
+          kategori: "bensin",
+          nominal: bensinNum,
+          tanggal: effectiveFinishDate,
+          penerima_karyawan_id: bensinPenerimaId,
+          sudah_dibayar: false,
+          keterangan:
+            biayaKet.trim() ||
+            (isSponsorZero
+              ? `Bensin transaksi sponsor ${finishTarget.kode_pemesanan} (Kas)`
+              : `Bensin transaksi ${finishTarget.kode_pemesanan}`),
+          created_by: userProfile?.id ?? null,
+        })
+        .select("id")
+        .single();
+
+      if (bensinErr || !bensinExp) {
+        setFinishing(false);
+        toast.error(
+          "Gagal mencatat pengeluaran bensin: " + (bensinErr?.message ?? "")
+        );
+        return;
+      }
+
+      if (isSponsorZero) {
+        await supabase.from("mutasi_kas").insert({
+          cabang_id: finishTarget.cabang_id,
+          pembagian_hasil_id: null,
+          jenis: "keluar",
+          nominal: bensinNum,
+          tanggal: effectiveFinishDate,
+          keterangan: `[Bensin Sponsor] ${biayaKet.trim() || finishTarget.kode_pemesanan}`,
+          created_by: userProfile?.id ?? null,
+        });
+      }
+
+      const revMap = new Map<string, ProdukRevenueInput>();
+      for (const it of finishTarget.pemesanan_item ?? []) {
+        const cur = revMap.get(it.produk_id) ?? {
+          produk_id: it.produk_id,
+          nama_produk: it.produk?.nama_produk ?? "Produk",
+          pendapatan: 0,
+        };
+        cur.pendapatan += Number(it.subtotal || 0);
+        revMap.set(it.produk_id, cur);
+      }
+      const alokasi = hitungProporsiBensin(
+        bensinNum,
+        Array.from(revMap.values())
+      );
+      if (alokasi.length > 0) {
+        await supabase.from("alokasi_bensin_produk").insert(
+          alokasi.map((item) => ({
+            pengeluaran_id: bensinExp.id,
+            produk_id: item.produk_id,
+            pendapatan_produk_acuan: item.pendapatan_produk_acuan,
+            proporsi_persen: item.proporsi_persen,
+            nominal_alokasi: item.nominal_alokasi,
+          }))
+        );
+      }
+    }
+
+    // 2. Catat pengeluaran parkir/biaya lain transaksi (bila diisi)
+    if (parkirNum > 0) {
+      const { error: parkirErr } = await supabase.from("pengeluaran").insert({
+        cabang_id: finishTarget.cabang_id,
+        pemesanan_id: finishTarget.id,
+        kategori: "parkir",
+        nominal: parkirNum,
+        tanggal: effectiveFinishDate,
+        penerima_karyawan_id: null,
+        sudah_dibayar: true,
+        tanggal_bayar: new Date().toISOString(),
+        keterangan:
+          biayaKet.trim() ||
+          (isSponsorZero
+            ? `Biaya parkir transaksi sponsor ${finishTarget.kode_pemesanan} (Kas)`
+            : `Biaya parkir/operasional transaksi ${finishTarget.kode_pemesanan}`),
+        created_by: userProfile?.id ?? null,
+      });
+
+      if (parkirErr) {
+        setFinishing(false);
+        toast.error("Gagal mencatat biaya parkir: " + parkirErr.message);
+        return;
+      }
+
+      if (isSponsorZero) {
+        await supabase.from("mutasi_kas").insert({
+          cabang_id: finishTarget.cabang_id,
+          pembagian_hasil_id: null,
+          jenis: "keluar",
+          nominal: parkirNum,
+          tanggal: effectiveFinishDate,
+          keterangan: `[Parkir Sponsor] ${biayaKet.trim() || finishTarget.kode_pemesanan}`,
+          created_by: userProfile?.id ?? null,
+        });
+      }
+    }
+
+    // 3. Tandai transaksi selesai
+    const { error: updErr } = await supabase
+      .from("pemesanan")
+      .update({ status: "selesai" })
+      .eq("id", finishTarget.id);
+
+    if (updErr) {
+      setFinishing(false);
+      toast.error("Gagal menyelesaikan transaksi: " + updErr.message);
+      return;
+    }
+
+    // 4. Hitung pembagian hasil (otomatis memotong seluruh pengeluaran yg tertaut pemesanan_id)
+    try {
+      await generatePembagianHasil(
+        supabase,
+        finishTarget.id,
+        userProfile?.id,
+        effectiveFinishDate
+      );
+    } catch (err) {
+      setFinishing(false);
+      toast.error(
+        "Transaksi selesai, namun gagal membuat draf pembagian hasil: " +
+          (err instanceof Error ? err.message : "Unknown")
+      );
+      setFinishTarget(null);
+      await fetchTransaksi();
+      return;
+    }
+
+    setFinishing(false);
+    toast.success(
+      `Transaksi ${finishTarget.kode_pemesanan} selesai & pembagian hasil (45/50/5) siap diproses.`
+    );
+    setFinishTarget(null);
+    await fetchTransaksi();
+  }
+
+  const filtered = useMemo(() => {
+    return rows.filter((r) => {
+      const matchStatus = statusFilter === "all" || r.status === statusFilter;
+      const matchAsal =
+        asalFilter === "all" ||
+        (r.asal_pemesanan ?? ASAL_PEMESANAN.DATANG_LANGSUNG) === asalFilter;
+      return matchStatus && matchAsal;
+    });
+  }, [rows, statusFilter, asalFilter]);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">
+          Realisasi Transaksi Penyewaan
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Kelola serah terima barang hingga penyelesaian sewa untuk memicu
+          pembagian hasil 45% / 50% / 5%.
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Tabs value={statusFilter} onValueChange={setStatusFilter}>
+          <TabsList className="flex flex-wrap">
+            <TabsTrigger value="all">Semua</TabsTrigger>
+            <TabsTrigger value="sudah_dp">Siap Diambil (Sudah DP)</TabsTrigger>
+            <TabsTrigger value="berlangsung">Berlangsung</TabsTrigger>
+            <TabsTrigger value="selesai">Selesai</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { value: "all", label: "Semua Asal" },
+            { value: ASAL_PEMESANAN.DATANG_LANGSUNG, label: "Datang Langsung" },
+            { value: ASAL_PEMESANAN.PROSPEK, label: "Dari Prospek" },
+          ].map((opt) => (
+            <Button
+              key={opt.value}
+              type="button"
+              size="sm"
+              variant={asalFilter === opt.value ? "default" : "outline"}
+              className="h-8 text-xs"
+              onClick={() => setAsalFilter(opt.value)}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ArrowLeftRight className="h-4 w-4" />
+            Daftar Transaksi ({filtered.length})
+          </CardTitle>
+          <CardDescription>
+            Pembagian hasil hanya dipicu setelah status transaksi menjadi
+            Selesai (Aturan 15).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Kode</TableHead>
+                  <TableHead>Customer &amp; Cabang</TableHead>
+                  <TableHead>Periode Sewa</TableHead>
+                  <TableHead className="text-right">Total Biaya</TableHead>
+                  <TableHead className="text-right">Terbayar</TableHead>
+                  <TableHead>Status</TableHead>
+                  {canManage && (
+                    <TableHead className="text-right">Aksi</TableHead>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {loading ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={canManage ? 7 : 6}
+                      className="h-24 text-center text-muted-foreground"
+                    >
+                      Memuat transaksi...
+                    </TableCell>
+                  </TableRow>
+                ) : filtered.length === 0 ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={canManage ? 7 : 6}
+                      className="h-24 text-center text-muted-foreground"
+                    >
+                      Belum ada transaksi pada filter ini.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filtered.map((r) => {
+                    const sisa = Math.max(
+                      0,
+                      Number(r.total_biaya) - Number(r.total_dibayar)
+                    );
+                    return (
+                      <TableRow key={r.id}>
+                        <TableCell className="font-mono text-xs font-semibold">
+                          {r.kode_pemesanan}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">
+                            {r.customer?.nama ?? "-"}
+                            {r.posisi_pemesan && (
+                              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                ({r.posisi_pemesan})
+                              </span>
+                            )}
+                          </div>
+                          {r.nama_event && (
+                            <div className="text-xs font-medium text-foreground/80">
+                              {r.nama_event}
+                              {r.lokasi_event ? ` • ${r.lokasi_event}` : ""}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                            <span>{r.cabang?.nama_cabang ?? "-"}</span>
+                            {r.jaminan && (
+                              <span>&bull; Jaminan: {r.jaminan}</span>
+                            )}
+                            <Badge
+                              variant={
+                                r.asal_pemesanan === ASAL_PEMESANAN.PROSPEK
+                                  ? "secondary"
+                                  : "outline"
+                              }
+                              className="text-[10px]"
+                            >
+                              {ASAL_PEMESANAN_LABEL[
+                                r.asal_pemesanan ??
+                                  ASAL_PEMESANAN.DATANG_LANGSUNG
+                              ]}
+                            </Badge>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div>{formatTanggalLengkap(r.tanggal_mulai)}</div>
+                          <div className="text-muted-foreground">
+                            s/d {formatTanggalLengkap(r.tanggal_selesai)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-medium">
+                          <div>{formatRupiah(r.total_biaya)}</div>
+                          {Number(r.nominal_diskon || 0) > 0 && (
+                            <div className="text-[11px] font-normal text-blue-600">
+                              Diskon{" "}
+                              {r.jenis_diskon
+                                ? JENIS_DISKON_LABEL[r.jenis_diskon]
+                                : ""}
+                              : -{formatRupiah(r.nominal_diskon)}
+                            </div>
+                          )}
+                          {r.link_mou && (
+                            <a
+                              href={r.link_mou}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-normal text-primary underline"
+                            >
+                              MoU <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="text-emerald-600">
+                            {formatRupiah(r.total_dibayar)}
+                          </div>
+                          {sisa > 0 && (
+                            <div className="text-[11px] text-amber-600">
+                              Kurang: {formatRupiah(sisa)}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-1">
+                            <Badge
+                              variant={
+                                r.status === "selesai" ? "default" : "secondary"
+                              }
+                              className="w-fit"
+                            >
+                              {r.status === "sudah_dp" &&
+                              Number(r.total_biaya) > 0 &&
+                              sisa === 0
+                                ? "Siap Diambil (Lunas)"
+                                : STATUS_PEMESANAN_LABEL[
+                                    r.status as StatusPemesanan
+                                  ] ?? r.status}
+                            </Badge>
+                            {r.jenis_diskon === "sponsor" && (
+                              <Badge className="w-fit bg-blue-600 text-[10px]">
+                                Sponsor
+                              </Badge>
+                            )}
+                            {r.catatan && (
+                              <span className="max-w-[180px] text-[11px] text-muted-foreground">
+                                {r.catatan}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        {canManage && (
+                          <TableCell className="text-right">
+                            <div className="flex flex-wrap justify-end gap-1">
+                              {(r.status === "sudah_dp" ||
+                                r.status === "berlangsung") &&
+                                sisa > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    setDiskonTarget({
+                                      id: r.id,
+                                      kode_pemesanan: r.kode_pemesanan,
+                                      subtotal_sebelum_diskon:
+                                        Number(
+                                          r.subtotal_sebelum_diskon ||
+                                            r.total_biaya
+                                        ),
+                                      total_biaya: Number(r.total_biaya),
+                                      total_dibayar: Number(r.total_dibayar),
+                                      jenis_diskon: r.jenis_diskon,
+                                      nominal_diskon: Number(
+                                        r.nominal_diskon || 0
+                                      ),
+                                      link_mou: r.link_mou,
+                                      catatan: r.catatan,
+                                    })
+                                  }
+                                >
+                                  <Tag className="mr-1 h-3.5 w-3.5" />
+                                  Diskon
+                                </Button>
+                              )}
+                              {r.status === "sudah_dp" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={processingId === r.id}
+                                  onClick={() => setStartTarget(r)}
+                                >
+                                  {processingId === r.id ? (
+                                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Play className="mr-1.5 h-3.5 w-3.5" />
+                                  )}
+                                  Mulai Penyewaan
+                                </Button>
+                              )}
+                              {r.status === "berlangsung" && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => void openFinishDialog(r)}
+                                >
+                                  <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
+                                  Selesaikan Penyewaan
+                                </Button>
+                              )}
+                              {r.status === "selesai" && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    router.push("/pembagian-hasil")
+                                  }
+                                >
+                                  <Percent className="mr-1.5 h-3.5 w-3.5" />
+                                  Lihat Bagi Hasil
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setNotaPemesananId(r.id)}
+                              >
+                                <FileText className="mr-1 h-3.5 w-3.5" />
+                                Nota
+                              </Button>
+                            </div>
+                          </TableCell>
+                        )}
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Dialog Konfirmasi Selesaikan Penyewaan */}
+      <Dialog
+        open={Boolean(finishTarget)}
+        onOpenChange={(open) => !open && setFinishTarget(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Konfirmasi Penyelesaian Penyewaan</DialogTitle>
+            <DialogDescription>
+              Pastikan seluruh barang dari transaksi{" "}
+              <strong className="font-mono">
+                {finishTarget?.kode_pemesanan}
+              </strong>{" "}
+              telah kembali dalam kondisi baik.
+            </DialogDescription>
+          </DialogHeader>
+
+          {finishTarget && (
+            <div className="space-y-4">
+              <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">
+                    Pendapatan Kotor Sewa:
+                  </span>
+                  <span className="font-semibold">
+                    {formatRupiah(finishTarget.total_biaya)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Total Terbayar:</span>
+                  <span className="font-semibold text-emerald-600">
+                    {formatRupiah(finishTarget.total_dibayar)}
+                  </span>
+                </div>
+                {existingExpenseTotal > 0 && (
+                  <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
+                    <span>Biaya Sudah Tertaut di Pengeluaran:</span>
+                    <span className="font-semibold">
+                      &minus;{formatRupiah(existingExpenseTotal)}
+                    </span>
+                  </div>
+                )}
+                {finishTarget.jaminan && (
+                  <div className="flex justify-between border-t pt-2">
+                    <span className="text-muted-foreground">
+                      Jaminan (untuk dikembalikan):
+                    </span>
+                    <span className="font-semibold">{finishTarget.jaminan}</span>
+                  </div>
+                )}
+                {Number(finishTarget.total_biaya) > 0 &&
+                  Number(finishTarget.total_dibayar) <
+                    Number(finishTarget.total_biaya) && (
+                    <p className="pt-1 text-xs font-medium text-destructive">
+                      Pembayaran belum lunas (kurang{" "}
+                      {formatRupiah(
+                        Math.max(
+                          0,
+                          Number(finishTarget.total_biaya) -
+                            Number(finishTarget.total_dibayar)
+                        )
+                      )}
+                      ). Transaksi wajib dilunasi terlebih dahulu di menu
+                      Pembayaran sebelum diselesaikan &amp; dihitung bagi hasil.
+                    </p>
+                  )}
+              </div>
+
+              {!(
+                Number(finishTarget.total_biaya) > 0 &&
+                Number(finishTarget.total_dibayar) <
+                  Number(finishTarget.total_biaya)
+              ) && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="finish_tanggal" className="text-xs">
+                    Tanggal Selesai / Pencatatan Transaksi
+                  </Label>
+                  <Input
+                    id="finish_tanggal"
+                    type="date"
+                    value={tanggalSelesaiCatat}
+                    onChange={(e) => setTanggalSelesaiCatat(e.target.value)}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Dipakai sebagai tanggal pembagian hasil, kas 5%, dan biaya
+                    bensin/parkir (mendukung pencatatan transaksi masa lampau).
+                  </p>
+                </div>
+              )}
+
+              {missingOwnershipProducts.length > 0 && (
+                <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+                  <p className="font-semibold">
+                    Kepemilikan Aset Belum Lengkap (Wajib 100%)
+                  </p>
+                  <p>
+                    Produk berikut belum diatur kepemilikannya hingga 100%:{" "}
+                    <strong>{missingOwnershipProducts.join(", ")}</strong>. Atur
+                    dulu agar dividen pemilik tidak kosong.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => {
+                      setFinishTarget(null);
+                      router.push("/kepemilikan-aset");
+                    }}
+                  >
+                    Buka Kepemilikan Aset
+                  </Button>
+                </div>
+              )}
+
+              {!(
+                Number(finishTarget.total_biaya) > 0 &&
+                Number(finishTarget.total_dibayar) <
+                  Number(finishTarget.total_biaya)
+              ) && (
+                  <div className="space-y-3 rounded-md border p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Fuel className="h-3.5 w-3.5 text-primary" />
+                      {finishKotor > 0
+                        ? "Biaya Pengurang Transaksi (Opsional — Dipotong Sebelum Bagi Hasil)"
+                        : "Biaya Bensin / Parkir Transaksi Sponsor Rp 0 (Opsional — Dibebankan ke Kas)"}
+                    </div>
+                    {finishKotor === 0 && (
+                      <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                        Transaksi Full Sponsor (Rp 0): Biaya bensin/parkir yang
+                        diisi akan otomatis mengurangi saldo{" "}
+                        <strong>Kas Bisnis</strong> (boleh minus) dan reimburse
+                        bensin tetap terlacak untuk karyawan pengantar.
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="finish_bensin" className="text-xs">
+                          Bensin / Transportasi (Rp)
+                        </Label>
+                        <Input
+                          id="finish_bensin"
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          placeholder="0"
+                          value={bensinStr}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => setBensinStr(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="finish_parkir" className="text-xs">
+                          Parkir / Biaya Lain (Rp)
+                        </Label>
+                        <Input
+                          id="finish_parkir"
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          placeholder="0"
+                          value={parkirStr}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => setParkirStr(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    {bensinNum > 0 && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">
+                          Penerima Bensin (Karyawan Aktif Cabang) *
+                        </Label>
+                        <Select
+                          value={bensinPenerimaId}
+                          items={finishBranchEmployees.map((k) => ({
+                            value: k.id,
+                            label: `${k.nama_karyawan} (${k.jabatan || "Karyawan"})`,
+                          }))}
+                          onValueChange={(val) =>
+                            val && setBensinPenerimaId(val)
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Pilih karyawan penerima bensin" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {finishBranchEmployees.map((k) => (
+                              <SelectItem key={k.id} value={k.id}>
+                                {k.nama_karyawan} ({k.jabatan || "Karyawan"})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+
+                    {(bensinNum > 0 || parkirNum > 0) && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="finish_ket_biaya" className="text-xs">
+                          Keterangan Biaya (Opsional)
+                        </Label>
+                        <Input
+                          id="finish_ket_biaya"
+                          placeholder="Contoh: Bensin antar-jemput FIKES Unsoed"
+                          value={biayaKet}
+                          onChange={(e) => setBiayaKet(e.target.value)}
+                        />
+                      </div>
+                    )}
+
+                    {finishPengurangMelebihi && (
+                      <p className="text-xs font-medium text-destructive">
+                        Total pengurang biaya melebihi pendapatan kotor
+                        transaksi ({formatRupiah(finishKotor)}).
+                      </p>
+                    )}
+
+                    {(() => {
+                      const pGaji = Number(
+                        finishTarget.cabang?.persen_gaji ??
+                          PEMBAGIAN_HASIL.GAJI_PERSEN
+                      );
+                      const pDiv = Number(
+                        finishTarget.cabang?.persen_dividen ??
+                          PEMBAGIAN_HASIL.DIVIDEN_PERSEN
+                      );
+                      const pKas = Number(
+                        finishTarget.cabang?.persen_kas ??
+                          PEMBAGIAN_HASIL.KAS_PERSEN
+                      );
+                      const alloc = computePoolAllocations(
+                        finishDasarBersih,
+                        pGaji,
+                        pDiv,
+                        pKas
+                      );
+                      return (
+                        <div className="space-y-1 rounded-md bg-muted/50 p-2.5 text-xs">
+                          <div className="flex justify-between font-semibold">
+                            <span>Dasar Pembagian Bersih:</span>
+                            <span>{formatRupiah(finishDasarBersih)}</span>
+                          </div>
+                          <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted-foreground">
+                            <span>
+                              Gaji {pGaji}%: {formatRupiah(alloc.alokasiGaji)}
+                            </span>
+                            <span>
+                              Dividen {pDiv}%:{" "}
+                              {formatRupiah(alloc.alokasiDividen)}
+                            </span>
+                            <span>
+                              Kas {pKas}%: {formatRupiah(alloc.alokasiKas)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setFinishTarget(null)}
+            >
+              Batal
+            </Button>
+            {finishTarget &&
+            Number(finishTarget.total_biaya) > 0 &&
+            Number(finishTarget.total_dibayar) <
+              Number(finishTarget.total_biaya) ? (
+              <Button
+                type="button"
+                onClick={() => {
+                  const id = finishTarget.id;
+                  setFinishTarget(null);
+                  router.push(`/pembayaran?pemesanan_id=${id}`);
+                }}
+              >
+                Lunasi di Pembayaran
+              </Button>
+            ) : (
+              <Button
+                onClick={handleConfirmFinish}
+                disabled={
+                  finishing ||
+                  checkingOwnership ||
+                  finishPengurangMelebihi ||
+                  missingOwnershipProducts.length > 0
+                }
+              >
+                {finishing && (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                )}
+                Selesaikan &amp; Hitung Bagi Hasil
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(startTarget)}
+        onOpenChange={(open) => !open && setStartTarget(null)}
+        title="Mulai Penyewaan (Serah Terima Barang)?"
+        description={`Pastikan barang untuk transaksi ${startTarget?.kode_pemesanan ?? ""} telah diserahkan ke customer (${startTarget?.customer?.nama ?? "-"}). Status akan berubah menjadi Berlangsung.`}
+        confirmLabel="Ya, Serah Terima"
+        loading={Boolean(processingId)}
+        onConfirm={() => {
+          if (startTarget) {
+            void handleStartRental(startTarget);
+          }
+        }}
+      />
+
+      <DiskonModal
+        open={Boolean(diskonTarget)}
+        onOpenChange={(open) => !open && setDiskonTarget(null)}
+        pemesanan={diskonTarget}
+        onSaved={fetchTransaksi}
+      />
+
+      <NotaModal
+        pemesananId={notaPemesananId}
+        open={Boolean(notaPemesananId)}
+        onOpenChange={(open) => !open && setNotaPemesananId(null)}
+      />
+    </div>
+  );
+}
