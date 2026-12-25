@@ -338,12 +338,39 @@ export default function LaporanPage() {
 
       const cName = b.cabang?.nama_cabang ?? "Cabang";
       perCabang.set(cName, (perCabang.get(cName) ?? 0) + biaya);
-      for (const it of b.pemesanan_item ?? []) {
-        const pName = it.produk?.nama_produk ?? "Produk";
-        perProduk.set(
-          pName,
-          (perProduk.get(pName) ?? 0) + Number(it.subtotal || 0)
+
+      // Hitung pendapatan bersih per produk (memotong diskon item & proporsi diskon global / sponsor Rp 0)
+      if (biaya > 0) {
+        const items = b.pemesanan_item ?? [];
+        const sumItemSub = items.reduce(
+          (sum, it) => sum + Number(it.subtotal || 0),
+          0
         );
+        if (sumItemSub > 0) {
+          const activeIndices = items
+            .map((it, idx) => (Number(it.subtotal || 0) > 0 ? idx : -1))
+            .filter((i) => i >= 0);
+          const lastActiveIdx =
+            activeIndices.length > 0
+              ? activeIndices[activeIndices.length - 1]
+              : -1;
+
+          let allocated = 0;
+          for (let idx = 0; idx < items.length; idx++) {
+            const it = items[idx];
+            const sub = Number(it.subtotal || 0);
+            if (sub <= 0) continue;
+
+            const netItemRev =
+              idx === lastActiveIdx
+                ? Math.max(0, biaya - allocated)
+                : Math.round(biaya * (sub / sumItemSub));
+            allocated += netItemRev;
+
+            const pName = it.produk?.nama_produk ?? "Produk";
+            perProduk.set(pName, (perProduk.get(pName) ?? 0) + netItemRev);
+          }
+        }
       }
     }
 

@@ -34,10 +34,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
   List,
   Loader2,
   MapPin,
+  MessageCircle,
   Package,
   Phone,
   ShieldCheck,
@@ -100,6 +102,111 @@ interface CalendarAgendaItem {
 }
 
 const WEEKDAY_HEADERS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+
+function formatUnitsSummary(
+  items: KalenderBookingRow["pemesanan_item"]
+): string {
+  if (!items || items.length === 0) return "-";
+  return items
+    .map((pi) => `${pi.jumlah_unit}x ${pi.produk?.nama_produk ?? "Produk"}`)
+    .join(", ");
+}
+
+const WA_ICON = {
+  calendar: "\u{1F4C5}",
+  blue: "\u{1F535}",
+  orange: "\u{1F7E0}",
+  check: "\u2705",
+};
+
+function buildDailyScheduleWaMessage(
+  date: Date,
+  agendas: CalendarAgendaItem[]
+): string {
+  const activeOnly = agendas.filter((a) => a.booking.status !== "selesai");
+  const targetList = activeOnly.length > 0 ? activeOnly : agendas;
+  const antarList = targetList.filter((a) => a.type === "antar");
+  const jemputList = targetList.filter((a) => a.type === "jemput");
+
+  const dateLabel = format(date, "EEEE, dd MMM yyyy", { locale: idLocale });
+  const lines: string[] = [
+    `${WA_ICON.calendar} *JADWAL LOGISTIK KANAL TIGA*`,
+    `${dateLabel} (${targetList.length} Agenda)`,
+  ];
+
+  const appendGroup = (
+    title: string,
+    list: CalendarAgendaItem[],
+    isJemput: boolean
+  ) => {
+    if (list.length === 0) return;
+    lines.push("", title);
+    list.forEach((item, idx) => {
+      const b = item.booking;
+      const acara = b.nama_event || b.customer?.nama || b.kode_pemesanan;
+      const doneTag = b.status === "selesai" ? " (Selesai)" : "";
+      lines.push(`${idx + 1}. *${item.timeLabel} WIB* - ${acara}${doneTag}`);
+      if (b.lokasi_event) lines.push(`   • Lokasi: ${b.lokasi_event}`);
+      lines.push(`   • Unit: ${formatUnitsSummary(b.pemesanan_item)}`);
+      const picStr = [
+        b.customer?.nama ?? "-",
+        b.customer?.kontak ? `(${b.customer.kontak})` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      lines.push(`   • PIC: ${picStr}`);
+      if (isJemput && b.jaminan) {
+        lines.push(`   • Jaminan: ${b.jaminan}`);
+      }
+      if (b.catatan) {
+        lines.push(`   • Catatan: ${b.catatan}`);
+      }
+      if (idx < list.length - 1) {
+        lines.push("");
+      }
+    });
+  };
+
+  appendGroup(`${WA_ICON.blue} *SERAH TERIMA (MULAI)*`, antarList, false);
+  appendGroup(`${WA_ICON.orange} *PENGEMBALIAN (SELESAI)*`, jemputList, true);
+
+  return lines.join("\n");
+}
+
+function buildLogisticsReportWaMessage(
+  item: CalendarAgendaItem,
+  reporterName: string
+): string {
+  const b = item.booking;
+  const isAntar = item.type === "antar";
+  const acara = b.nama_event || b.customer?.nama || b.kode_pemesanan;
+  const nowStr = format(new Date(), "dd MMM yyyy, HH:mm", { locale: idLocale });
+
+  const lines: string[] = [
+    isAntar
+      ? `${WA_ICON.check} *LAPORAN LOGISTIK — SUDAH DISERAHKAN*`
+      : `${WA_ICON.check} *LAPORAN LOGISTIK — SUDAH DIKEMBALIKAN*`,
+    `• Acara: ${acara} (${b.kode_pemesanan})`,
+  ];
+  if (b.lokasi_event) lines.push(`• Lokasi: ${b.lokasi_event}`);
+  lines.push(`• Unit: ${formatUnitsSummary(b.pemesanan_item)}`);
+  lines.push(`• PIC: ${b.customer?.nama ?? "-"}`);
+  if (!isAntar && b.jaminan) {
+    lines.push(`• Jaminan: ${b.jaminan} (Dikembalikan)`);
+  }
+  if (!isAntar) {
+    lines.push(`• Kondisi Unit: Lengkap & Aman`);
+  }
+  lines.push(`• Waktu Lapor: ${nowStr} WIB`);
+  lines.push(`• Petugas: ${reporterName || "Tim Logistik"}`);
+
+  return lines.join("\n");
+}
+
+function openWhatsAppShare(text: string) {
+  const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+}
 
 function KalenderPageContent() {
   const router = useRouter();
@@ -263,6 +370,15 @@ function KalenderPageContent() {
     };
   }, [allAgendas, currentMonth]);
 
+  async function handleCopyText(text: string, successMsg: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(successMsg);
+    } catch {
+      toast.error("Gagal menyalin teks ke clipboard.");
+    }
+  }
+
   function handleJumpToday() {
     const now = new Date();
     setCurrentMonth(startOfMonth(now));
@@ -279,8 +395,8 @@ function KalenderPageContent() {
             Jadwal &amp; Kalender
           </h1>
           <p className="text-sm text-muted-foreground">
-            Pantau jadwal antar/jemput barang serta peta ketersediaan stok per
-            tanggal.
+            Pantau jadwal serah terima &amp; pengembalian barang serta peta
+            ketersediaan stok per tanggal.
           </p>
         </div>
       </div>
@@ -293,7 +409,7 @@ function KalenderPageContent() {
         <TabsList>
           <TabsTrigger value="jadwal" className="gap-1.5">
             <CalendarDays className="h-3.5 w-3.5" />
-            Jadwal Antar &amp; Jemput
+            Jadwal Serah Terima &amp; Kembali
           </TabsTrigger>
           <TabsTrigger value="stok" className="gap-1.5">
             <Boxes className="h-3.5 w-3.5" />
@@ -365,8 +481,8 @@ function KalenderPageContent() {
             {(
               [
                 { value: "semua", label: "Semua" },
-                { value: "antar", label: "Antar" },
-                { value: "jemput", label: "Jemput" },
+                { value: "antar", label: "Serah Terima" },
+                { value: "jemput", label: "Pengembalian" },
               ] as const
             ).map((opt) => (
               <button
@@ -411,7 +527,7 @@ function KalenderPageContent() {
         <Card size="sm" className="kt-wash-sky">
           <CardContent>
             <p className="text-[11px] font-medium text-sky-700 dark:text-sky-400">
-              Jadwal Antar / Mulai
+              Serah Terima (Mulai)
             </p>
             <p className="mt-0.5 text-xl font-bold tabular-nums text-sky-800 dark:text-sky-400">
               {monthStats.antarBulan}
@@ -421,7 +537,7 @@ function KalenderPageContent() {
         <Card size="sm" className="kt-wash-amber">
           <CardContent>
             <p className="text-[11px] font-medium text-amber-800 dark:text-amber-400">
-              Jadwal Jemput / Selesai
+              Pengembalian (Selesai)
             </p>
             <p className="mt-0.5 text-xl font-bold tabular-nums text-amber-800 dark:text-amber-400">
               {monthStats.jemputBulan}
@@ -513,10 +629,10 @@ function KalenderPageContent() {
                         )}
                       >
                         {isDone
-                          ? `✓ Selesai (${isAntar ? "Antar" : "Jemput"})`
+                          ? `✓ Selesai (${isAntar ? "Serah Terima" : "Pengembalian"})`
                           : isAntar
-                            ? "Antar"
-                            : "Jemput"}
+                            ? "Serah Terima"
+                            : "Pengembalian"}
                       </Badge>
                     </div>
                     <div className="mt-1 text-sm font-semibold">
@@ -549,7 +665,7 @@ function KalenderPageContent() {
                 {format(currentMonth, "MMMM yyyy", { locale: idLocale })}
               </CardTitle>
               <CardDescription className="text-xs">
-                Klik tanggal untuk melihat detail jam antar &amp; jemput.
+                Klik tanggal untuk melihat detail jam serah terima &amp; pengembalian.
               </CardDescription>
             </div>
             <div className="flex items-center gap-1.5">
@@ -595,11 +711,11 @@ function KalenderPageContent() {
                 <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2.5 w-2.5 rounded-full bg-blue-500" />
-                    Antar (Aktif)
+                    Serah Terima (Aktif)
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-                    Jemput (Aktif)
+                    Pengembalian (Aktif)
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
@@ -720,7 +836,7 @@ function KalenderPageContent() {
                                       ? "bg-blue-50 text-blue-800 border border-blue-200/70 dark:bg-blue-950/60 dark:text-blue-300"
                                       : "bg-amber-50 text-amber-900 border border-amber-200/70 dark:bg-amber-950/60 dark:text-amber-300"
                                 )}
-                                title={`${it.timeLabel} ${isDone ? "Selesai • " : ""}${it.type === "antar" ? "Antar" : "Jemput"} • ${title}`}
+                                title={`${it.timeLabel} ${isDone ? "Selesai • " : ""}${it.type === "antar" ? "Serah Terima" : "Pengembalian"} • ${title}`}
                               >
                                 <span className="font-mono font-bold">
                                   {isDone ? "✓ " : ""}
@@ -750,20 +866,55 @@ function KalenderPageContent() {
           ref={detailPanelRef}
           className="lg:col-span-5 xl:col-span-4 min-w-0 flex flex-col lg:sticky lg:top-6"
         >
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base capitalize">
-              {format(selectedDate, "EEEE, dd MMMM yyyy", { locale: idLocale })}
-            </CardTitle>
-            <CardDescription className="text-xs">
-              {selectedAgendas.length === 0
-                ? "Tidak ada jadwal pengantaran atau pengambilan."
-                : `${selectedAgendas.length} agenda terjadwal (diurutkan dari jam paling awal).`}
-            </CardDescription>
+          <CardHeader className="pb-3 space-y-2">
+            <div>
+              <CardTitle className="text-base capitalize">
+                {format(selectedDate, "EEEE, dd MMMM yyyy", { locale: idLocale })}
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {selectedAgendas.length === 0
+                  ? "Tidak ada jadwal serah terima atau pengembalian."
+                  : `${selectedAgendas.length} agenda terjadwal (diurutkan dari jam paling awal).`}
+              </CardDescription>
+            </div>
+            {!isKaryawan && selectedAgendas.length > 0 && (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 flex-1 border-emerald-300/80 bg-emerald-50/70 text-xs text-emerald-800 hover:bg-emerald-100/75 hover:text-emerald-900"
+                  onClick={() =>
+                    openWhatsAppShare(
+                      buildDailyScheduleWaMessage(selectedDate, selectedAgendas)
+                    )
+                  }
+                >
+                  <MessageCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Kirim Jadwal ke WA
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="outline"
+                  className="h-8 w-8 shrink-0"
+                  title="Salin teks jadwal ke clipboard"
+                  onClick={() =>
+                    void handleCopyText(
+                      buildDailyScheduleWaMessage(selectedDate, selectedAgendas),
+                      "Teks jadwal berhasil disalin. Tinggal paste di grup WA."
+                    )
+                  }
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
           </CardHeader>
           <CardContent className="flex-1 space-y-3">
             {selectedAgendas.length === 0 ? (
               <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
-                Belum ada jadwal antar/jemput pada tanggal ini.
+                Belum ada jadwal serah terima atau pengembalian pada tanggal ini.
               </div>
             ) : (
               selectedAgendas.map((item) => {
@@ -804,10 +955,10 @@ function KalenderPageContent() {
                             <ArrowDownToLine className="h-3 w-3" />
                           )}
                           {isDone
-                            ? `SELESAI (${isAntar ? "ANTAR" : "JEMPUT"})`
+                            ? `SELESAI (${isAntar ? "SERAH TERIMA" : "PENGEMBALIAN"})`
                             : isAntar
-                              ? "ANTAR BARANG"
-                              : "JEMPUT BARANG"}
+                              ? "SERAH TERIMA"
+                              : "PENGEMBALIAN"}
                         </Badge>
                         <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums">
                           <Clock className="h-3.5 w-3.5 text-muted-foreground" />
@@ -914,19 +1065,65 @@ function KalenderPageContent() {
                       </p>
                     )}
 
-                    {/* Quick Link hanya untuk Owner & Admin Cabang */}
-                    {!isKaryawan && (
-                      <div className="pt-1 flex justify-end">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => router.push("/transaksi")}
-                        >
-                          Buka di Transaksi
-                          <ExternalLink className="ml-1 h-3 w-3" />
-                        </Button>
+                    {/* Aksi Laporan Logistik 1-Klik ke WA & Link Transaksi */}
+                    {(!isDone || !isKaryawan) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                        {!isDone ? (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 border-emerald-300/80 bg-emerald-50/70 px-2.5 text-[11px] text-emerald-800 hover:bg-emerald-100/75 hover:text-emerald-900"
+                              onClick={() =>
+                                openWhatsAppShare(
+                                  buildLogisticsReportWaMessage(
+                                    item,
+                                    userProfile?.nama_lengkap || "Tim Logistik"
+                                  )
+                                )
+                              }
+                            >
+                              <MessageCircle className="mr-1 h-3 w-3" />
+                              {isAntar
+                                ? "Lapor Sudah Diserahkan"
+                                : "Lapor Sudah Dikembalikan"}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="outline"
+                              className="h-7 w-7 shrink-0"
+                              title="Salin teks laporan"
+                              onClick={() =>
+                                void handleCopyText(
+                                  buildLogisticsReportWaMessage(
+                                    item,
+                                    userProfile?.nama_lengkap || "Tim Logistik"
+                                  ),
+                                  "Teks laporan logistik disalin."
+                                )
+                              }
+                            >
+                              <Copy className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+
+                        {!isKaryawan && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => router.push("/transaksi")}
+                          >
+                            Buka di Transaksi
+                            <ExternalLink className="ml-1 h-3 w-3" />
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>

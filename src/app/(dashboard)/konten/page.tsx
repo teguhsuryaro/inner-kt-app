@@ -13,7 +13,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -508,60 +507,59 @@ export default function ListKontenPage() {
         ))}
       </div>
 
-      {/* Bar Quick-Add */}
-      <Card size="sm">
-        <CardContent>
-          <form
-            onSubmit={handleQuickAdd}
-            className="flex flex-col gap-2 sm:flex-row sm:items-center"
-          >
-            <div className="relative flex-1">
-              <Sparkles className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-amber-600" />
-              <Input
-                value={quickTitle}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                placeholder="Tulis ide konten cepat lalu tekan Enter..."
-                className="h-9 pl-9"
-                disabled={addingQuick}
-              />
-            </div>
-            <div className="grid grid-cols-[1fr_auto] items-center gap-2 sm:flex">
-              <Select
-                value={quickPlatform}
-                items={PLATFORM_ITEMS}
-                onValueChange={(v) =>
-                  v && setQuickPlatform(v as KontenPlatform)
-                }
-              >
-                <SelectTrigger className="h-9 w-full sm:w-36 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PLATFORM_ITEMS.map((pf) => (
-                    <SelectItem key={pf.value} value={pf.value}>
-                      {pf.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                type="submit"
-                className="h-9 shrink-0 px-4"
-                disabled={addingQuick || !quickTitle.trim()}
-              >
-                {addingQuick ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <>
-                    <Plus className="mr-1 h-4 w-4" />
-                    Tambah
-                  </>
-                )}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+      {/* Bar Quick-Add (Unified Composer — 1 border, tanpa kotak-di-dalam-kotak) */}
+      <form
+        onSubmit={handleQuickAdd}
+        className="overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(31,41,55,0.03)] transition-all focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center">
+          <div className="flex flex-1 items-center gap-2.5 px-3.5 py-2.5 sm:py-2">
+            <Plus className="h-4 w-4 shrink-0 text-muted-foreground/70" />
+            <input
+              type="text"
+              value={quickTitle}
+              onChange={(e) => setQuickTitle(e.target.value)}
+              placeholder="Tulis ide konten baru lalu tekan Enter..."
+              className="w-full min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/75 focus:outline-none disabled:opacity-50"
+              disabled={addingQuick}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-2.5 py-2 sm:border-t-0 sm:border-l sm:bg-transparent sm:py-1.5 sm:pl-2.5 sm:pr-2">
+            <Select
+              value={quickPlatform}
+              items={PLATFORM_ITEMS}
+              onValueChange={(v) =>
+                v && setQuickPlatform(v as KontenPlatform)
+              }
+            >
+              <SelectTrigger className="h-8 w-36 border-transparent bg-muted/60 text-xs hover:bg-muted sm:w-34">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PLATFORM_ITEMS.map((pf) => (
+                  <SelectItem key={pf.value} value={pf.value}>
+                    {pf.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Button
+              type="submit"
+              size="sm"
+              className="h-8 shrink-0 px-3.5 text-xs"
+              disabled={addingQuick || !quickTitle.trim()}
+            >
+              {addingQuick ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                "Tambah"
+              )}
+            </Button>
+          </div>
+        </div>
+      </form>
 
       {/* Filter & Search */}
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">

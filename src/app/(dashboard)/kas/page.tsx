@@ -8,6 +8,7 @@ import {
   Loader2,
   Minus,
   Pencil,
+  Plus,
   Trash2,
   Wallet,
 } from "lucide-react";
@@ -86,6 +87,7 @@ export default function KasPage() {
   const [pageSize, setPageSize] = useState(20);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogMode, setDialogMode] = useState<JenisMutasiKas>("keluar");
   const [cabangId, setCabangId] = useState("");
   const [nominalStr, setNominalStr] = useState<string>("");
   const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10));
@@ -200,9 +202,10 @@ export default function KasPage() {
     jenisFilter !== "ALL" ||
     sumberFilter !== "ALL";
 
-  function openOutDialog() {
+  function openCreateDialog(mode: JenisMutasiKas) {
     const defCab =
       selectedBranchId !== "all" ? selectedBranchId : branches[0]?.id ?? "";
+    setDialogMode(mode);
     setCabangId(defCab);
     setNominalStr("");
     setTanggal(new Date().toISOString().slice(0, 10));
@@ -210,11 +213,16 @@ export default function KasPage() {
     setDialogOpen(true);
   }
 
-  async function handleSubmitOut(e: React.FormEvent) {
+  async function handleSubmitMutasi(e: React.FormEvent) {
     e.preventDefault();
     const nominalNum = Number(nominalStr) || 0;
-    if (!cabangId || nominalNum <= 0 || !keterangan.trim()) {
-      toast.error("Lengkapi cabang, nominal, dan keterangan pengeluaran kas.");
+    const ket = keterangan.trim();
+    if (!cabangId || nominalNum <= 0 || ket.length < 3) {
+      toast.error(
+        dialogMode === "masuk"
+          ? "Lengkapi cabang, nominal (> 0), dan keterangan sumber kas masuk (min. 3 karakter)."
+          : "Lengkapi cabang, nominal (> 0), dan keterangan penggunaan kas (min. 3 karakter)."
+      );
       return;
     }
 
@@ -224,10 +232,10 @@ export default function KasPage() {
       .from("mutasi_kas")
       .insert({
         cabang_id: cabangId,
-        jenis: "keluar",
+        jenis: dialogMode,
         nominal: nominalNum,
         tanggal,
-        keterangan: keterangan.trim(),
+        keterangan: ket,
         created_by: userProfile?.id ?? null,
       })
       .select("id")
@@ -236,27 +244,37 @@ export default function KasPage() {
     setSubmitting(false);
 
     if (error) {
-      toast.error("Gagal mencatat mutasi keluar kas: " + error.message);
+      toast.error(
+        `Gagal mencatat mutasi ${dialogMode === "masuk" ? "kas masuk" : "keluar kas"}: ` +
+          error.message
+      );
       return;
     }
 
+    const isMasuk = dialogMode === "masuk";
     await logActivity(supabase, {
       userProfile,
       cabangId,
       module: "kas",
       action: "create",
       entityId: kasRow?.id ?? null,
-      entityLabel: `Kas Keluar (${formatTanggal(tanggal)})`,
-      summary: `Mencatat penggunaan kas manual sebesar ${formatRupiah(nominalNum)}`,
+      entityLabel: `${isMasuk ? "Kas Masuk" : "Kas Keluar"} (${formatTanggal(tanggal)})`,
+      summary: isMasuk
+        ? `Mencatat kas masuk manual sebesar ${formatRupiah(nominalNum)}`
+        : `Mencatat penggunaan kas manual sebesar ${formatRupiah(nominalNum)}`,
       afterData: {
-        jenis: "keluar",
+        jenis: dialogMode,
         nominal: nominalNum,
         tanggal,
-        keterangan: keterangan.trim(),
+        keterangan: ket,
       },
     });
 
-    toast.success("Penggunaan kas bisnis berhasil dicatat.");
+    toast.success(
+      isMasuk
+        ? "Kas masuk manual berhasil ditambahkan."
+        : "Penggunaan kas bisnis berhasil dicatat."
+    );
     setDialogOpen(false);
     await fetchKas();
   }
@@ -396,18 +414,32 @@ export default function KasPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-            Kas Bisnis (5%)
+            Kas Bisnis
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground">
-            Buku besar saldo kas perusahaan dari alokasi 5% transaksi selesai
-            dan mutasi penggunaannya.
+            Buku besar saldo kas perusahaan dari alokasi bagi hasil, kas masuk
+            manual, dan mutasi penggunaannya.
           </p>
         </div>
         {canManage && (
-          <Button variant="outline" className="w-full sm:w-auto" onClick={openOutDialog}>
-            <Minus className="mr-2 h-4 w-4" />
-            Catat Penggunaan Kas
-          </Button>
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+            <Button
+              variant="outline"
+              className="w-full sm:w-auto border-emerald-300/80 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/75 hover:text-emerald-900"
+              onClick={() => openCreateDialog("masuk")}
+            >
+              <Plus className="mr-1.5 h-4 w-4" />
+              Tambah Kas
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full sm:w-auto border-rose-300/80 bg-rose-50/70 text-rose-800 hover:bg-rose-100/75 hover:text-rose-900"
+              onClick={() => openCreateDialog("keluar")}
+            >
+              <Minus className="mr-1.5 h-4 w-4" />
+              Pakai Kas
+            </Button>
+          </div>
         )}
       </div>
 
@@ -434,7 +466,7 @@ export default function KasPage() {
         <Card size="sm" className="kt-card-hover kt-wash-mint">
           <CardHeader className="flex flex-row items-center justify-between pb-1">
             <CardTitle className="text-[11px] font-medium text-muted-foreground">
-              Total Kas Masuk (5%)
+              Total Kas Masuk
             </CardTitle>
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700">
               <ArrowDownCircle className="h-3.5 w-3.5" />
@@ -445,7 +477,7 @@ export default function KasPage() {
               {formatRupiah(summary.masuk)}
             </div>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              Akumulasi dari pembagian hasil
+              Akumulasi bagi hasil &amp; kas masuk manual
             </p>
           </CardContent>
         </Card>
@@ -806,14 +838,31 @@ export default function KasPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent preventOutsideClose className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Catat Penggunaan Kas Bisnis</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              {dialogMode === "masuk" ? (
+                <>
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-700">
+                    <Plus className="h-3.5 w-3.5" />
+                  </span>
+                  <span>Catat Kas Masuk Manual</span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-rose-500/15 text-rose-700">
+                    <Minus className="h-3.5 w-3.5" />
+                  </span>
+                  <span>Catat Penggunaan Kas</span>
+                </>
+              )}
+            </DialogTitle>
             <DialogDescription>
-              Kurangi saldo kas cabang untuk kebutuhan darurat / investasi
-              perusahaan.
+              {dialogMode === "masuk"
+                ? "Tambahkan dana ke saldo kas cabang dengan mencantumkan keterangan sumber dana yang jelas."
+                : "Kurangi saldo kas cabang untuk kebutuhan darurat / operasional perusahaan."}
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSubmitOut} className="space-y-4">
+          <form onSubmit={handleSubmitMutasi} className="space-y-4">
             <div className="space-y-1.5">
               <Label>Cabang</Label>
               <Select
@@ -865,13 +914,21 @@ export default function KasPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="ket_kas">Keterangan (Wajib)</Label>
+              <Label htmlFor="ket_kas">
+                {dialogMode === "masuk"
+                  ? "Sumber & Keterangan Kas Masuk (Wajib)"
+                  : "Keterangan Penggunaan Kas (Wajib)"}
+              </Label>
               <Textarea
                 id="ket_kas"
-                rows={2}
+                rows={3}
                 value={keterangan}
                 onChange={(e) => setKeterangan(e.target.value)}
-                placeholder="Contoh: Pembelian baterai cadangan HT"
+                placeholder={
+                  dialogMode === "masuk"
+                    ? "Contoh: Suntikan dana kas awal dari Owner / Pengembalian sisa dana operasional"
+                    : "Contoh: Pembelian baterai cadangan HT"
+                }
                 required
               />
             </div>
@@ -884,9 +941,19 @@ export default function KasPage() {
               >
                 Batal
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button
+                type="submit"
+                disabled={submitting}
+                className={
+                  dialogMode === "masuk"
+                    ? "bg-emerald-700 text-white hover:bg-emerald-800"
+                    : "bg-rose-700 text-white hover:bg-rose-800"
+                }
+              >
                 {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Simpan Mutasi Keluar
+                {dialogMode === "masuk"
+                  ? "Simpan Kas Masuk"
+                  : "Simpan Kas Keluar"}
               </Button>
             </DialogFooter>
           </form>
