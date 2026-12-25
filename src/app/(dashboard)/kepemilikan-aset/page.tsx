@@ -169,8 +169,10 @@ export default function KepemilikanAsetPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Kepemilikan Aset</h1>
-        <p className="text-sm text-muted-foreground">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
+          Kepemilikan Aset
+        </h1>
+        <p className="text-xs sm:text-sm text-muted-foreground">
           Atur persentase kepemilikan setiap pemilik per produk untuk distribusi
           dividen 50%.
         </p>
@@ -221,8 +223,8 @@ export default function KepemilikanAsetPage() {
           ) : (
             <>
               {/* Stacked Horizontal Bar Chart */}
-              <div className="space-y-2.5 rounded-lg border bg-muted/20 p-4">
-                <div className="flex items-center justify-between text-sm">
+              <div className="space-y-2.5 rounded-xl border bg-muted/20 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <span className="font-medium">
                     Visualisasi Komposisi Kepemilikan
                   </span>

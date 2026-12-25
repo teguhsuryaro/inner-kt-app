@@ -364,7 +364,7 @@ export default function KaryawanPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Data Karyawan</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Data Karyawan</h1>
           <p className="text-sm text-muted-foreground">
             Kelola karyawan per cabang dan pembagian pool gaji 45%.
           </p>
@@ -438,7 +438,78 @@ export default function KaryawanPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat data karyawan...
+              </div>
+            ) : items.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada data karyawan pada filter cabang ini.
+              </div>
+            ) : (
+              items.map((k) => {
+                const isPemilik = k.profile_id
+                  ? pemilikProfileIds.has(k.profile_id)
+                  : false;
+                return (
+                  <div
+                    key={`m-${k.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold">
+                          {k.nama_karyawan}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {k.jabatan || "Karyawan"} •{" "}
+                          {k.cabang?.nama_cabang ?? "-"}
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge
+                          variant={k.is_active ? "default" : "secondary"}
+                          className="text-[10px]"
+                        >
+                          {k.is_active ? "Aktif" : "Nonaktif"}
+                        </Badge>
+                        {isPemilik && (
+                          <Badge variant="outline" className="text-[10px]">
+                            Merangkap Pemilik
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg bg-muted/40 px-2.5 py-1.5">
+                      <span className="text-muted-foreground">
+                        HP: {k.no_hp || "-"}
+                      </span>
+                      <span className="font-semibold tabular-nums">
+                        Pool Gaji: {formatPersentase(k.persentase_gaji)}
+                      </span>
+                    </div>
+                    {canManage && (
+                      <div className="border-t pt-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => openEdit(k)}
+                        >
+                          <Pencil className="mr-1 h-3 w-3" />
+                          Edit Karyawan
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -528,7 +599,7 @@ export default function KaryawanPage() {
 
       {/* Dialog Tambah/Edit Karyawan */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent preventOutsideClose className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {editing ? "Edit Karyawan" : "Tambah Karyawan / Jabatan Baru"}
@@ -715,7 +786,7 @@ export default function KaryawanPage() {
 
       {/* Dialog Atur Komposisi Gaji Cabang */}
       <Dialog open={komposisiOpen} onOpenChange={setKomposisiOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent preventOutsideClose className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Atur Komposisi Gaji Cabang</DialogTitle>
             <DialogDescription>

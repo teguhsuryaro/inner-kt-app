@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -21,7 +21,15 @@ import {
   type KategoriTarif,
 } from "@/lib/constants";
 import { formatTanggal } from "@/lib/formatters";
+import { formatWhatsAppUrl } from "@/lib/utils";
+import {
+  buildMonthOptions,
+  matchesMonth,
+  paginateItems,
+} from "@/lib/table-utils";
 import type { Prospek, StatusProspek } from "@/types/database";
+import { TableToolbar } from "@/components/ui/table-toolbar";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -79,7 +87,10 @@ const prospekSchema = z.object({
   kontak: z.string().trim().optional(),
   instansi: z.string().trim().optional(),
   posisi_pemesan: z.string().trim().optional(),
-  nama_event: z.string().trim().optional(),
+  nama_event: z
+    .string()
+    .trim()
+    .min(1, "Nama acara wajib diisi (isi '-' jika belum ada)"),
   lokasi_event: z.string().trim().optional(),
   sumber_prospek: z.string().trim().optional(),
   kategori_customer: z.enum(["umum", "mahasiswa_unsoed"]),
@@ -116,6 +127,13 @@ export default function ProspekPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<ProspekRow | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Filter & Pagination
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [monthFilter, setMonthFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const form = useForm<ProspekFormValues>({
     resolver: zodResolver(prospekSchema),
@@ -277,11 +295,55 @@ export default function ProspekPage() {
     router.push(`/pemesanan?prospek_id=${encodeURIComponent(item.id)}`);
   }
 
+  const monthOptions = useMemo(
+    () =>
+      buildMonthOptions(
+        items.map((i) => i.estimasi_tanggal_sewa || i.created_at)
+      ),
+    [items]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter !== "ALL" && item.status_prospek !== statusFilter) {
+        return false;
+      }
+      if (
+        !matchesMonth(item.estimasi_tanggal_sewa || item.created_at, monthFilter)
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          item.nama,
+          item.kontak ?? "",
+          item.nama_event ?? "",
+          item.lokasi_event ?? "",
+          item.instansi ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, search, statusFilter, monthFilter]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, monthFilter]);
+
+  const paginatedItems = useMemo(
+    () => paginateItems(filteredItems, page, pageSize),
+    [filteredItems, page, pageSize]
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Prospek (CRM)</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Prospek (CRM)</h1>
           <p className="text-sm text-muted-foreground">
             Kelola calon customer per cabang hingga konversi menjadi penyewa.
           </p>
@@ -306,12 +368,184 @@ export default function ProspekPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          <TableToolbar
+            searchValue={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Cari nama, kontak, acara, lokasi, instansi..."
+            monthValue={monthFilter}
+            onMonthChange={setMonthFilter}
+            monthOptions={monthOptions}
+            totalFiltered={filteredItems.length}
+            totalAll={items.length}
+            hasActiveFilter={
+              search.trim() !== "" ||
+              statusFilter !== "ALL" ||
+              monthFilter !== "ALL"
+            }
+            onReset={() => {
+              setSearch("");
+              setStatusFilter("ALL");
+              setMonthFilter("ALL");
+            }}
+            extraFilters={
+              <div className="w-full sm:w-44">
+                <Select
+                  value={statusFilter}
+                  items={[
+                    { value: "ALL", label: "Semua Status" },
+                    { value: "baru", label: "Baru" },
+                    { value: "follow_up", label: "Follow Up" },
+                    { value: "negosiasi", label: "Negosiasi" },
+                    { value: "konversi_customer", label: "Jadi Customer" },
+                    { value: "batal", label: "Batal" },
+                  ]}
+                  onValueChange={(v) => setStatusFilter(v ?? "ALL")}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Semua Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">Semua Status</SelectItem>
+                    <SelectItem value="baru">Baru</SelectItem>
+                    <SelectItem value="follow_up">Follow Up</SelectItem>
+                    <SelectItem value="negosiasi">Negosiasi</SelectItem>
+                    <SelectItem value="konversi_customer">
+                      Jadi Customer
+                    </SelectItem>
+                    <SelectItem value="batal">Batal</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            }
+          />
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat data prospek...
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                {items.length === 0
+                  ? "Belum ada data prospek."
+                  : "Tidak ada prospek yang cocok dengan filter."}
+              </div>
+            ) : (
+              paginatedItems.map((item) => {
+                const linkedBooking = bookedProspekMap[item.id];
+                const canCreateBooking =
+                  item.status_prospek !== "batal" && !linkedBooking;
+                const waUrl = formatWhatsAppUrl(item.kontak);
+                return (
+                  <div
+                    key={`m-${item.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold break-words">
+                          {item.nama_event || item.nama || "-"}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                          <span>PIC: {item.nama}</span>
+                          {item.posisi_pemesan && (
+                            <span>({item.posisi_pemesan})</span>
+                          )}
+                          {item.kategori_customer === "mahasiswa_unsoed" && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Unsoed
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <Badge
+                        variant={
+                          item.status_prospek === "konversi_customer"
+                            ? "default"
+                            : item.status_prospek === "batal"
+                              ? "destructive"
+                              : "secondary"
+                        }
+                        className="shrink-0 text-[10px]"
+                      >
+                        {STATUS_PROSPEK_LABEL[item.status_prospek]}
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1 text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{item.cabang?.nama_cabang ?? "-"}</span>
+                        {item.lokasi_event && (
+                          <span>• {item.lokasi_event}</span>
+                        )}
+                        {item.instansi && <span>• {item.instansi}</span>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>Kontak: {item.kontak || "-"}</span>
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200"
+                          >
+                            WA
+                          </a>
+                        )}
+                        {item.sumber_prospek && (
+                          <span>• via {item.sumber_prospek}</span>
+                        )}
+                      </div>
+                      <div>
+                        Kebutuhan:{" "}
+                        <span className="text-foreground">
+                          {item.kebutuhan_produk || "-"}
+                        </span>{" "}
+                        • Est: {formatTanggal(item.estimasi_tanggal_sewa)}
+                      </div>
+                      {linkedBooking && (
+                        <div className="font-mono text-[11px] text-primary">
+                          Kode: {linkedBooking.kode_pemesanan}
+                        </div>
+                      )}
+                    </div>
+
+                    {canManage && (
+                      <div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
+                        {canCreateBooking && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 h-8 text-xs"
+                            onClick={() => handleProceedToBooking(item)}
+                          >
+                            <ArrowRightCircle className="mr-1.5 h-3.5 w-3.5" />
+                            Buat Pemesanan
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs"
+                          onClick={() => openEdit(item)}
+                        >
+                          <Pencil className="mr-1 h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Pemesan &amp; Instansi</TableHead>
-                  <TableHead>Event &amp; Lokasi</TableHead>
+                  <TableHead>Acara &amp; PIC</TableHead>
+                  <TableHead>Lokasi &amp; Instansi</TableHead>
                   <TableHead>Cabang</TableHead>
                   <TableHead>Kontak</TableHead>
                   <TableHead>Kebutuhan &amp; Estimasi</TableHead>
@@ -331,17 +565,19 @@ export default function ProspekPage() {
                       Memuat data prospek...
                     </TableCell>
                   </TableRow>
-                ) : items.length === 0 ? (
+                ) : filteredItems.length === 0 ? (
                   <TableRow>
                     <TableCell
                       colSpan={canManage ? 7 : 6}
                       className="h-24 text-center text-muted-foreground"
                     >
-                      Belum ada data prospek.
+                      {items.length === 0
+                        ? "Belum ada data prospek."
+                        : "Tidak ada prospek yang cocok dengan filter."}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  items.map((item) => {
+                  paginatedItems.map((item) => {
                     const linkedBooking = bookedProspekMap[item.id];
                     const canCreateBooking =
                       item.status_prospek !== "batal" && !linkedBooking;
@@ -352,15 +588,14 @@ export default function ProspekPage() {
                     return (
                       <TableRow key={item.id}>
                         <TableCell>
-                          <div className="font-medium">{item.nama}</div>
+                          <div className="font-semibold">
+                            {item.nama_event || item.nama || "-"}
+                          </div>
                           <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                            <span>PIC: {item.nama}</span>
                             {item.posisi_pemesan && (
-                              <span>{item.posisi_pemesan}</span>
+                              <span>({item.posisi_pemesan})</span>
                             )}
-                            {item.posisi_pemesan && item.instansi && (
-                              <span>&bull;</span>
-                            )}
-                            {item.instansi && <span>{item.instansi}</span>}
                             {item.kategori_customer === "mahasiswa_unsoed" && (
                               <Badge variant="outline" className="text-[10px]">
                                 Unsoed
@@ -370,17 +605,30 @@ export default function ProspekPage() {
                         </TableCell>
                         <TableCell className="text-xs">
                           <div className="font-medium">
-                            {item.nama_event || "-"}
+                            {item.lokasi_event || "-"}
                           </div>
-                          {item.lokasi_event && (
+                          {item.instansi && (
                             <div className="text-muted-foreground">
-                              {item.lokasi_event}
+                              {item.instansi}
                             </div>
                           )}
                         </TableCell>
                         <TableCell>{item.cabang?.nama_cabang ?? "-"}</TableCell>
                         <TableCell className="text-xs">
-                          <div>{item.kontak || "-"}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span>{item.kontak || "-"}</span>
+                            {formatWhatsAppUrl(item.kontak) && (
+                              <a
+                                href={formatWhatsAppUrl(item.kontak)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                                title="Chat via WhatsApp"
+                              >
+                                WA
+                              </a>
+                            )}
+                          </div>
                           {item.sumber_prospek && (
                             <div className="text-muted-foreground">
                               via {item.sumber_prospek}
@@ -450,11 +698,21 @@ export default function ProspekPage() {
               </TableBody>
             </Table>
           </div>
+          <TablePagination
+            currentPage={page}
+            totalItems={filteredItems.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </CardContent>
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent
+          preventOutsideClose
+          className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+        >
           <DialogHeader>
             <DialogTitle>
               {editing ? "Edit Prospek" : "Tambah Prospek Baru"}
@@ -566,12 +824,17 @@ export default function ProspekPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="nama_event">Nama Event / Acara</Label>
+                <Label htmlFor="nama_event">Nama Acara *</Label>
                 <Input
                   id="nama_event"
-                  placeholder="Contoh: Makrab Teknik 2026"
+                  placeholder="Contoh: Dies Natalis FEB / isi '-' jika belum ada"
                   {...form.register("nama_event")}
                 />
+                {form.formState.errors.nama_event && (
+                  <p className="text-xs text-destructive">
+                    {form.formState.errors.nama_event.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="lokasi_event">Lokasi Event</Label>

@@ -11,6 +11,7 @@ import {
   FileText,
   Loader2,
   Lock,
+  Pencil,
   Plus,
   Sparkles,
   Tag,
@@ -32,6 +33,15 @@ import {
   type StatusPemesanan,
 } from "@/lib/constants";
 import { formatRupiah, formatTanggalLengkap } from "@/lib/formatters";
+import { formatWhatsAppUrl } from "@/lib/utils";
+import { CopyCodeButton } from "@/components/ui/copy-code-button";
+import {
+  buildMonthOptions,
+  matchesMonth,
+  paginateItems,
+} from "@/lib/table-utils";
+import { TableToolbar } from "@/components/ui/table-toolbar";
+import { TablePagination } from "@/components/ui/table-pagination";
 import {
   calculateDurationDays,
   checkStockAvailability,
@@ -40,6 +50,8 @@ import {
 } from "@/lib/rental-utils";
 import type { Customer, Pemesanan, Produk, Prospek } from "@/types/database";
 import { NotaModal } from "@/components/modals/nota-modal";
+import { EditPemesananModal } from "@/components/modals/edit-pemesanan-modal";
+import { logActivity } from "@/lib/audit-log";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -125,6 +137,7 @@ function PemesananContent() {
   const prefilledPosisi = searchParams.get("posisi_pemesan") ?? "";
 
   const { selectedBranchId, branches, userProfile } = useBranch();
+  const isOwner = userProfile?.role === USER_ROLES.OWNER;
   const canManage =
     userProfile?.role === USER_ROLES.OWNER ||
     userProfile?.role === USER_ROLES.ADMIN_CABANG;
@@ -134,6 +147,13 @@ function PemesananContent() {
   const [produkList, setProdukList] = useState<Produk[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [asalFilter, setAsalFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
+  const [monthFilter, setMonthFilter] = useState<string>("ALL");
+  const [sortBy, setSortBy] = useState<
+    "created_desc" | "event_asc" | "event_desc"
+  >("created_desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [loading, setLoading] = useState(true);
 
   const [conflictMap, setConflictMap] = useState<Record<string, string[]>>({});
@@ -190,6 +210,15 @@ function PemesananContent() {
   const [failTarget, setFailTarget] = useState<PemesananRow | null>(null);
   const [failReason, setFailReason] = useState("");
   const [savingFail, setSavingFail] = useState(false);
+
+  // Modal Edit Pemesanan (Owner & Admin Cabang)
+  const [editTarget, setEditTarget] = useState<PemesananRow | null>(null);
+
+  // Modal Hapus Pemesanan Salah Input (Owner Only)
+  const [deleteTarget, setDeleteTarget] = useState<PemesananRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [revertProspek, setRevertProspek] = useState(true);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -462,6 +491,7 @@ function PemesananContent() {
         ...item,
         namaProduk: prod.nama_produk,
         jumlah_unit: jumlahUnit,
+        hargaAsli: prod.harga_asli_per_hari ?? null,
         hargaSatuan: harga,
         isHargaKhusus,
         subtotal,
@@ -601,6 +631,10 @@ function PemesananContent() {
       toast.error("Nama pemesan / PIC wajib diisi.");
       return;
     }
+    if (!namaEvent.trim()) {
+      toast.error("Nama acara wajib diisi (isi '-' jika belum ada).");
+      return;
+    }
     if (durasiHari <= 0) {
       toast.error("Tanggal selesai harus setelah tanggal mulai.");
       return;
@@ -722,6 +756,8 @@ function PemesananContent() {
       pemesanan_id: pemesananData.id,
       produk_id: item.produk_id,
       jumlah_unit: item.jumlah_unit,
+      harga_asli_per_hari:
+        "hargaAsli" in item ? (item.hargaAsli ?? null) : null,
       harga_satuan_dipakai: item.hargaSatuan,
       is_harga_khusus: item.isHargaKhusus,
       diskon_item: useDiskon && diskonMode === "per_item" ? item.diskonItem : 0,
@@ -757,6 +793,23 @@ function PemesananContent() {
         );
       }
     }
+
+    await logActivity(supabase, {
+      userProfile,
+      cabangId,
+      module: "pemesanan",
+      action: "create",
+      entityId: pemesananData.id,
+      entityLabel: pemesananData.kode_pemesanan,
+      summary: `Membuat pemesanan baru ${pemesananData.kode_pemesanan} (${namaEvent.trim() || namaPemesan.trim()})`,
+      afterData: {
+        nama_pemesan: namaPemesan.trim(),
+        nama_event: namaEvent.trim() || "-",
+        total_biaya: totalBiayaDraft,
+        nominal_diskon: useDiskon ? nominalDiskonDraft : 0,
+        durasi_hari: durasiHari,
+      },
+    });
 
     setSubmitting(false);
     toast.success(
@@ -818,6 +871,18 @@ function PemesananContent() {
       return;
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: sponsorLockTarget.cabang_id,
+      module: "pemesanan",
+      action: "status_change",
+      entityId: sponsorLockTarget.id,
+      entityLabel: sponsorLockTarget.kode_pemesanan,
+      summary: `Mengunci stok transaksi sponsor Rp 0 (${sponsorLockTarget.kode_pemesanan})`,
+      beforeData: { status: "menunggu_dp" },
+      afterData: { status: "sudah_dp" },
+    });
+
     toast.success(
       `Stok untuk ${sponsorLockTarget.kode_pemesanan} (Sponsor Rp 0) berhasil dikunci dan siap diproses di menu Transaksi.`
     );
@@ -859,44 +924,219 @@ function PemesananContent() {
       return;
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: failTarget.cabang_id,
+      module: "pemesanan",
+      action: "status_change",
+      entityId: failTarget.id,
+      entityLabel: failTarget.kode_pemesanan,
+      summary: `Menandai pemesanan ${failTarget.kode_pemesanan} Gagal`,
+      reason: failReason.trim(),
+      beforeData: { status: failTarget.status },
+      afterData: { status: "gagal" },
+    });
+
     toast.success(`Pemesanan ${failTarget.kode_pemesanan} ditandai Gagal.`);
     setFailDialogOpen(false);
     await fetchAll();
   }
 
+  function openDeleteModal(row: PemesananRow) {
+    if (!isOwner) return;
+    setDeleteTarget(row);
+    setDeleteReason("");
+    setRevertProspek(Boolean(row.prospek_id));
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || !isOwner) return;
+    const reason = deleteReason.trim();
+    if (reason.length < 3) {
+      toast.error("Alasan penghapusan wajib diisi (minimal 3 karakter).");
+      return;
+    }
+
+    setDeleting(true);
+    const supabase = createClient();
+
+    try {
+      // Verifikasi ulang di DB bahwa belum ada pembayaran valid
+      const { count: payCount, error: payCheckErr } = await supabase
+        .from("pembayaran")
+        .select("id", { count: "exact", head: true })
+        .eq("pemesanan_id", deleteTarget.id)
+        .eq("is_hangus", false);
+
+      if (payCheckErr) {
+        throw new Error(
+          "Gagal memeriksa data pembayaran: " + payCheckErr.message
+        );
+      }
+      if ((payCount ?? 0) > 0 || Number(deleteTarget.total_dibayar) > 0) {
+        throw new Error(
+          "Pemesanan ini masih memiliki pembayaran masuk. Hapus pembayarannya terlebih dahulu di menu Pembayaran."
+        );
+      }
+
+      const { error: delItemsErr } = await supabase
+        .from("pemesanan_item")
+        .delete()
+        .eq("pemesanan_id", deleteTarget.id);
+      if (delItemsErr) {
+        throw new Error("Gagal menghapus item pemesanan: " + delItemsErr.message);
+      }
+
+      const { error: delPemErr } = await supabase
+        .from("pemesanan")
+        .delete()
+        .eq("id", deleteTarget.id);
+      if (delPemErr) {
+        throw new Error("Gagal menghapus pemesanan: " + delPemErr.message);
+      }
+
+      if (revertProspek && deleteTarget.prospek_id) {
+        await supabase
+          .from("prospek")
+          .update({ status_prospek: "negosiasi" })
+          .eq("id", deleteTarget.prospek_id);
+      }
+
+      // Hapus customer hanya jika tidak dipakai pemesanan lain
+      const { count: otherBookings } = await supabase
+        .from("pemesanan")
+        .select("id", { count: "exact", head: true })
+        .eq("customer_id", deleteTarget.customer_id);
+      if ((otherBookings ?? 0) === 0) {
+        await supabase
+          .from("customer")
+          .delete()
+          .eq("id", deleteTarget.customer_id);
+      }
+
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: deleteTarget.cabang_id,
+        module: "pemesanan",
+        action: "delete",
+        entityId: deleteTarget.id,
+        entityLabel: deleteTarget.kode_pemesanan,
+        summary: `Menghapus pemesanan ${deleteTarget.kode_pemesanan} (${deleteTarget.nama_event || deleteTarget.customer?.nama || "-"})`,
+        reason,
+        beforeData: {
+          kode_pemesanan: deleteTarget.kode_pemesanan,
+          nama_pemesan: deleteTarget.customer?.nama ?? "-",
+          nama_event: deleteTarget.nama_event ?? "-",
+          status: deleteTarget.status,
+          tanggal_mulai: deleteTarget.tanggal_mulai,
+          tanggal_selesai: deleteTarget.tanggal_selesai,
+          total_biaya: Number(deleteTarget.total_biaya || 0),
+        },
+        afterData: {
+          prospek_dikembalikan_ke_negosiasi:
+            Boolean(revertProspek && deleteTarget.prospek_id),
+        },
+      });
+
+      toast.success(
+        `Pemesanan ${deleteTarget.kode_pemesanan} berhasil dihapus.`
+      );
+      setDeleteTarget(null);
+      setDeleteReason("");
+      await fetchAll();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Gagal menghapus pemesanan."
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const monthOptions = useMemo(
+    () => buildMonthOptions(bookings.map((b) => b.tanggal_mulai)),
+    [bookings]
+  );
+
   const filteredBookings = useMemo(() => {
-    return bookings.filter((b) => {
+    const q = search.trim().toLowerCase();
+    const list = bookings.filter((b) => {
       const matchStatus = statusFilter === "all" || b.status === statusFilter;
       const matchAsal =
         asalFilter === "all" ||
         (b.asal_pemesanan ?? ASAL_PEMESANAN.DATANG_LANGSUNG) === asalFilter;
-      return matchStatus && matchAsal;
+      if (!matchStatus || !matchAsal) return false;
+      if (!matchesMonth(b.tanggal_mulai, monthFilter)) return false;
+      if (q) {
+        const hay = [
+          b.kode_pemesanan,
+          b.customer?.nama ?? "",
+          b.customer?.kontak ?? "",
+          b.nama_event ?? "",
+          b.lokasi_event ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  }, [bookings, statusFilter, asalFilter]);
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "event_asc") {
+        return (
+          new Date(a.tanggal_mulai).getTime() -
+          new Date(b.tanggal_mulai).getTime()
+        );
+      }
+      if (sortBy === "event_desc") {
+        return (
+          new Date(b.tanggal_mulai).getTime() -
+          new Date(a.tanggal_mulai).getTime()
+        );
+      }
+      return (
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+    });
+  }, [bookings, statusFilter, asalFilter, monthFilter, search, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, asalFilter, monthFilter, search, sortBy]);
+
+  const paginatedBookings = useMemo(
+    () => paginateItems(filteredBookings, page, pageSize),
+    [filteredBookings, page, pageSize]
+  );
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
             Pemesanan &amp; Jadwal Sewa
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs sm:text-sm text-muted-foreground">
             Stok baru terkunci setelah DP dibayar (atau dikunci langsung untuk
             Sponsor Rp 0).
           </p>
         </div>
         {canManage && (
-          <Button onClick={openCreateDialog}>
+          <Button className="w-full sm:w-auto" onClick={openCreateDialog}>
             <Plus className="mr-2 h-4 w-4" />
             Buat Pemesanan
           </Button>
         )}
       </div>
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <Tabs value={statusFilter} onValueChange={setStatusFilter}>
-          <TabsList className="flex flex-wrap">
+      <div className="space-y-2.5">
+        <Tabs
+          value={statusFilter}
+          onValueChange={setStatusFilter}
+          className="min-w-0 max-w-full"
+        >
+          <TabsList>
             <TabsTrigger value="all">Semua</TabsTrigger>
             <TabsTrigger value="menunggu_dp">Menunggu DP</TabsTrigger>
             <TabsTrigger value="sudah_dp">Sudah DP (Terkunci)</TabsTrigger>
@@ -939,12 +1179,289 @@ function PemesananContent() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          <TableToolbar
+            searchValue={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Cari kode nota, customer, no HP, acara, lokasi..."
+            monthValue={monthFilter}
+            onMonthChange={setMonthFilter}
+            monthOptions={monthOptions}
+            monthPlaceholder="Semua Bulan Acara"
+            totalFiltered={filteredBookings.length}
+            totalAll={bookings.length}
+            hasActiveFilter={
+              search.trim() !== "" ||
+              monthFilter !== "ALL" ||
+              statusFilter !== "all" ||
+              asalFilter !== "all" ||
+              sortBy !== "created_desc"
+            }
+            onReset={() => {
+              setSearch("");
+              setMonthFilter("ALL");
+              setStatusFilter("all");
+              setAsalFilter("all");
+              setSortBy("created_desc");
+            }}
+            extraFilters={
+              <div className="w-full sm:w-44">
+                <Select
+                  value={sortBy}
+                  items={[
+                    { value: "created_desc", label: "Terbaru Dibuat" },
+                    { value: "event_asc", label: "Acara Terdekat" },
+                    { value: "event_desc", label: "Acara Terlama" },
+                  ]}
+                  onValueChange={(v) =>
+                    setSortBy(
+                      (v as "created_desc" | "event_asc" | "event_desc") ??
+                        "created_desc"
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Urutkan" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="created_desc">
+                      Terbaru Dibuat
+                    </SelectItem>
+                    <SelectItem value="event_asc">Acara Terdekat</SelectItem>
+                    <SelectItem value="event_desc">Acara Terlama</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            }
+          />
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat data pemesanan...
+              </div>
+            ) : filteredBookings.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada pemesanan pada filter ini.
+              </div>
+            ) : (
+              paginatedBookings.map((b) => {
+                const conflicts = conflictMap[b.id] ?? [];
+                const hasConflict =
+                  b.status === "menunggu_dp" && conflicts.length > 0;
+                const isSponsorZero =
+                  b.status === "menunggu_dp" && Number(b.total_biaya) === 0;
+                const sisaBayar = Math.max(
+                  0,
+                  Number(b.total_biaya) - Number(b.total_dibayar)
+                );
+                const isLunas = Number(b.total_biaya) > 0 && sisaBayar === 0;
+                const canDiscount =
+                  (b.status === "menunggu_dp" ||
+                    b.status === "sudah_dp" ||
+                    b.status === "berlangsung") &&
+                  !isLunas;
+                const waUrl = formatWhatsAppUrl(b.customer?.kontak);
+
+                return (
+                  <div
+                    key={`m-${b.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold break-words">
+                          {b.nama_event || b.customer?.nama || "-"}
+                        </div>
+                        <div className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                          <span>{b.kode_pemesanan}</span>
+                          <CopyCodeButton code={b.kode_pemesanan} />
+                        </div>
+                      </div>
+                      <Badge
+                        variant={
+                          b.status === "gagal" || b.status === "batal_customer"
+                            ? "destructive"
+                            : b.status === "sudah_dp" || b.status === "selesai"
+                              ? "default"
+                              : "secondary"
+                        }
+                        className="shrink-0 text-[10px]"
+                      >
+                        {b.status === "sudah_dp" && isLunas
+                          ? "Siap Diambil (Lunas)"
+                          : (STATUS_PEMESANAN_LABEL[
+                              b.status as StatusPemesanan
+                            ] ?? b.status)}
+                      </Badge>
+                    </div>
+
+                    <div className="space-y-1 text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>PIC: {b.customer?.nama ?? "-"}</span>
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200"
+                          >
+                            WA
+                          </a>
+                        )}
+                        {b.cabang?.nama_cabang && (
+                          <span>• {b.cabang.nama_cabang}</span>
+                        )}
+                      </div>
+                      <div>
+                        {formatTanggalLengkap(b.tanggal_mulai)} s/d{" "}
+                        {formatTanggalLengkap(b.tanggal_selesai)} (
+                        {b.durasi_hari} hr)
+                      </div>
+                      {(b.pemesanan_item ?? []).length > 0 && (
+                        <div className="text-foreground">
+                          {(b.pemesanan_item ?? [])
+                            .map(
+                              (it) =>
+                                `${it.produk?.nama_produk ?? "Produk"} ×${it.jumlah_unit}`
+                            )
+                            .join(", ")}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-2">
+                      <div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Total Biaya
+                        </div>
+                        <div className="font-semibold tabular-nums">
+                          {formatRupiah(b.total_biaya)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-muted-foreground">
+                          Terbayar
+                        </div>
+                        <div className="font-semibold tabular-nums text-emerald-600">
+                          {formatRupiah(b.total_dibayar)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {hasConflict && (
+                      <Badge variant="destructive" className="w-fit gap-1">
+                        <AlertTriangle className="h-3 w-3" />
+                        Stok Tidak Mencukupi (Kalah DP)
+                      </Badge>
+                    )}
+
+                    {canManage && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t pt-2.5">
+                        {b.status !== "gagal" &&
+                          b.status !== "batal_customer" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs"
+                              onClick={() => setNotaPemesananId(b.id)}
+                            >
+                              <FileText className="mr-1 h-3.5 w-3.5" />
+                              Nota
+                            </Button>
+                          )}
+                        {(b.status === "menunggu_dp" ||
+                          b.status === "sudah_dp" ||
+                          b.status === "berlangsung") && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            onClick={() => setEditTarget(b)}
+                          >
+                            <Pencil className="mr-1 h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                        )}
+                        {canDiscount && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            onClick={() =>
+                              setDiskonTarget({
+                                id: b.id,
+                                kode_pemesanan: b.kode_pemesanan,
+                                subtotal_sebelum_diskon: Number(
+                                  b.subtotal_sebelum_diskon || b.total_biaya
+                                ),
+                                total_biaya: Number(b.total_biaya),
+                                total_dibayar: Number(b.total_dibayar),
+                                jenis_diskon: b.jenis_diskon,
+                                nominal_diskon: Number(b.nominal_diskon || 0),
+                                link_mou: b.link_mou,
+                                catatan: b.catatan,
+                              })
+                            }
+                          >
+                            <Tag className="mr-1 h-3.5 w-3.5" />
+                            Diskon
+                          </Button>
+                        )}
+                        {isSponsorZero && !hasConflict && (
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => setSponsorLockTarget(b)}
+                          >
+                            <Lock className="mr-1 h-3.5 w-3.5" />
+                            Kunci Sponsor
+                          </Button>
+                        )}
+                        {!isSponsorZero &&
+                          !isLunas &&
+                          (b.status === "menunggu_dp" ||
+                            b.status === "sudah_dp" ||
+                            b.status === "berlangsung") && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs"
+                              onClick={() =>
+                                router.push(`/pembayaran?pemesanan_id=${b.id}`)
+                              }
+                            >
+                              <CreditCard className="mr-1 h-3.5 w-3.5" />
+                              Bayar
+                            </Button>
+                          )}
+                        {isOwner &&
+                          (b.status === "menunggu_dp" ||
+                            b.status === "gagal") && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs border-red-200 text-red-600"
+                              disabled={Number(b.total_dibayar) > 0}
+                              onClick={() => openDeleteModal(b)}
+                            >
+                              <Trash2 className="mr-1 h-3.5 w-3.5" />
+                              Hapus
+                            </Button>
+                          )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Kode</TableHead>
-                  <TableHead>Pemesan &amp; Event</TableHead>
+                  <TableHead>Acara &amp; PIC</TableHead>
                   <TableHead>Jadwal Sewa</TableHead>
                   <TableHead>Item Produk</TableHead>
                   <TableHead className="text-right">Total / Diskon</TableHead>
@@ -974,7 +1491,7 @@ function PemesananContent() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredBookings.map((b) => {
+                  paginatedBookings.map((b) => {
                     const conflicts = conflictMap[b.id] ?? [];
                     const hasConflict =
                       b.status === "menunggu_dp" && conflicts.length > 0;
@@ -994,26 +1511,37 @@ function PemesananContent() {
                     return (
                       <TableRow key={b.id}>
                         <TableCell className="font-mono text-xs font-semibold">
-                          {b.kode_pemesanan}
+                          <div className="inline-flex items-center gap-1">
+                            <span>{b.kode_pemesanan}</span>
+                            <CopyCodeButton code={b.kode_pemesanan} />
+                          </div>
                         </TableCell>
                         <TableCell>
-                          <div className="font-medium">
-                            {b.customer?.nama ?? "-"}
+                          <div className="font-semibold">
+                            {b.nama_event || b.customer?.nama || "-"}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>PIC: {b.customer?.nama ?? "-"}</span>
                             {b.posisi_pemesan && (
-                              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                ({b.posisi_pemesan})
-                              </span>
+                              <span>({b.posisi_pemesan})</span>
+                            )}
+                            {formatWhatsAppUrl(b.customer?.kontak) && (
+                              <a
+                                href={formatWhatsAppUrl(b.customer?.kontak)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                                title={`Chat WhatsApp ${b.customer?.kontak}`}
+                              >
+                                WA
+                              </a>
                             )}
                           </div>
-                          {b.customer?.instansi && (
+                          {(b.lokasi_event || b.customer?.instansi) && (
                             <div className="text-xs text-muted-foreground">
-                              {b.customer.instansi}
-                            </div>
-                          )}
-                          {b.nama_event && (
-                            <div className="text-xs font-medium text-foreground/80">
-                              Event: {b.nama_event}
-                              {b.lokasi_event ? ` • ${b.lokasi_event}` : ""}
+                              {[b.lokasi_event, b.customer?.instansi]
+                                .filter(Boolean)
+                                .join(" • ")}
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
@@ -1146,6 +1674,37 @@ function PemesananContent() {
                                     Nota
                                   </Button>
                                 )}
+                              {(b.status === "menunggu_dp" ||
+                                b.status === "sudah_dp" ||
+                                b.status === "berlangsung") && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setEditTarget(b)}
+                                >
+                                  <Pencil className="mr-1 h-3.5 w-3.5" />
+                                  Edit
+                                </Button>
+                              )}
+                              {isOwner &&
+                                (b.status === "menunggu_dp" ||
+                                  b.status === "gagal") && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                                    disabled={Number(b.total_dibayar) > 0}
+                                    title={
+                                      Number(b.total_dibayar) > 0
+                                        ? "Hapus atau batalkan pembayarannya terlebih dahulu di menu Pembayaran."
+                                        : "Hapus pemesanan salah input"
+                                    }
+                                    onClick={() => openDeleteModal(b)}
+                                  >
+                                    <Trash2 className="mr-1 h-3.5 w-3.5" />
+                                    Hapus
+                                  </Button>
+                                )}
                               {canDiscount && (
                                 <Button
                                   size="sm"
@@ -1221,6 +1780,13 @@ function PemesananContent() {
               </TableBody>
             </Table>
           </div>
+          <TablePagination
+            currentPage={page}
+            totalItems={filteredBookings.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </CardContent>
       </Card>
 
@@ -1234,7 +1800,10 @@ function PemesananContent() {
           }
         }}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent
+          preventOutsideClose
+          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        >
           <DialogHeader>
             <DialogTitle>Buat Pemesanan Baru</DialogTitle>
             <DialogDescription>
@@ -1381,12 +1950,13 @@ function PemesananContent() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
-                <Label htmlFor="nama_event_booking">Nama Event</Label>
+                <Label htmlFor="nama_event_booking">Nama Acara *</Label>
                 <Input
                   id="nama_event_booking"
                   value={namaEvent}
                   onChange={(e) => setNamaEvent(e.target.value)}
-                  placeholder="Contoh: Diesnat Infor 2026"
+                  placeholder="Contoh: Diesnat Infor 2026 / isi '-' jika belum ada"
+                  required
                 />
               </div>
               <div className="space-y-1.5">
@@ -1933,7 +2503,7 @@ function PemesananContent() {
 
       {/* Dialog Tandai Gagal */}
       <Dialog open={failDialogOpen} onOpenChange={setFailDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent preventOutsideClose className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Tandai Pemesanan Gagal</DialogTitle>
             <DialogDescription>
@@ -1979,6 +2549,121 @@ function PemesananContent() {
         open={Boolean(notaPemesananId)}
         onOpenChange={(open) => !open && setNotaPemesananId(null)}
       />
+
+      <EditPemesananModal
+        booking={editTarget}
+        produkList={produkList}
+        userProfile={userProfile}
+        open={Boolean(editTarget)}
+        onOpenChange={(open) => !open && setEditTarget(null)}
+        onSaved={fetchAll}
+      />
+
+      {/* Dialog Hapus Pemesanan Salah Input (Khusus Owner) */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) {
+            setDeleteTarget(null);
+            setDeleteReason("");
+          }
+        }}
+      >
+        <DialogContent preventOutsideClose className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-destructive">
+              Hapus Pemesanan{" "}
+              <span className="font-mono">{deleteTarget?.kode_pemesanan}</span>?
+            </DialogTitle>
+            <DialogDescription>
+              Pemesanan yang belum memiliki pembayaran masuk ini akan dihapus
+              permanen dan dicatat di Riwayat Aktivitas.
+            </DialogDescription>
+          </DialogHeader>
+
+          {deleteTarget && (
+            <div className="space-y-3 text-sm">
+              <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                <div>
+                  <span className="text-muted-foreground">Customer: </span>
+                  <span className="font-semibold">
+                    {deleteTarget.customer?.nama ?? "-"}
+                  </span>
+                </div>
+                {deleteTarget.nama_event && (
+                  <div>
+                    <span className="text-muted-foreground">Acara: </span>
+                    <span className="font-semibold">
+                      {deleteTarget.nama_event}
+                    </span>
+                  </div>
+                )}
+                <div>
+                  <span className="text-muted-foreground">Total Biaya: </span>
+                  <span className="font-semibold">
+                    {formatRupiah(deleteTarget.total_biaya)}
+                  </span>
+                </div>
+              </div>
+
+              {deleteTarget.prospek_id && (
+                <label className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50/50 p-2.5 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                    checked={revertProspek}
+                    onChange={(e) => setRevertProspek(e.target.checked)}
+                    disabled={deleting}
+                  />
+                  <span>
+                    <strong>
+                      Kembalikan status Prospek ke Negosiasi
+                    </strong>{" "}
+                    agar bisa dibuat pesanan ulang dari menu Prospek.
+                  </span>
+                </label>
+              )}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="delete-booking-reason">
+                  Alasan Penghapusan *
+                </Label>
+                <Textarea
+                  id="delete-booking-reason"
+                  rows={3}
+                  placeholder="Contoh: Salah input pemesanan ganda / customer batal sebelum DP..."
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  disabled={deleting}
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleting}
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteReason("");
+              }}
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting || deleteReason.trim().length < 3}
+              onClick={handleConfirmDelete}
+            >
+              {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Ya, Hapus Pemesanan
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

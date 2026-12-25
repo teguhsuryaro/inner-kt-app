@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   CalendarDays,
+  ListTodo,
   Building2,
   Users,
   UserCheck,
@@ -20,6 +21,7 @@ import {
   Percent,
   Wallet,
   FileBarChart,
+  History,
   UserCog,
   LogOut,
 } from "lucide-react";
@@ -70,6 +72,12 @@ const NAV_GROUPS: NavGroup[] = [
         icon: CalendarDays,
         allowedRoles: ALL_ROLES,
       },
+      {
+        title: "List Konten",
+        href: "/konten",
+        icon: ListTodo,
+        allowedRoles: ALL_ROLES,
+      },
     ],
   },
   {
@@ -94,6 +102,7 @@ const NAV_GROUPS: NavGroup[] = [
       },
       { title: "Kas", href: "/kas", icon: Wallet, allowedRoles: MANAGEMENT_ROLES },
       { title: "Laporan", href: "/laporan", icon: FileBarChart, allowedRoles: MANAGEMENT_ROLES },
+      { title: "Riwayat Aktivitas", href: "/riwayat", icon: History, allowedRoles: MANAGEMENT_ROLES },
     ],
   },
   {
@@ -140,9 +149,9 @@ export function AppSidebar({ onNavigate }: AppSidebarProps) {
   }
 
   return (
-    <div className="flex h-full flex-col bg-card text-card-foreground">
-      <div className="flex h-14 items-center gap-2.5 px-4">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border bg-white p-1 shadow-xs">
+    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
+      <div className="flex h-14 items-center gap-2.5 px-3.5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-300/60 bg-amber-50/60 p-1">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo.svg"
@@ -150,17 +159,19 @@ export function AppSidebar({ onNavigate }: AppSidebarProps) {
             className="h-full w-full object-contain"
           />
         </div>
-        <div className="flex flex-col leading-none">
-          <span className="text-sm font-bold tracking-tight">{APP_NAME}</span>
-          <span className="text-[11px] text-muted-foreground">
+        <div className="flex min-w-0 flex-col leading-tight">
+          <span className="truncate text-sm font-bold tracking-tight text-foreground">
+            {APP_NAME}
+          </span>
+          <span className="truncate text-[11px] text-muted-foreground">
             {APP_SUBTITLE}
           </span>
         </div>
       </div>
 
-      <Separator />
+      <Separator className="opacity-70" />
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter((item) => {
             if (!item.allowedRoles) return true;
@@ -170,8 +181,8 @@ export function AppSidebar({ onNavigate }: AppSidebarProps) {
           if (visibleItems.length === 0) return null;
 
           return (
-            <div key={group.label} className="space-y-1">
-              <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div key={group.label} className="space-y-0.5">
+              <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/80">
                 {group.label}
               </p>
               <div className="space-y-0.5">
@@ -193,13 +204,20 @@ export function AppSidebar({ onNavigate }: AppSidebarProps) {
                       href={item.href}
                       onClick={onNavigate}
                       className={cn(
-                        "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-all duration-150",
+                        "group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150",
                         isActive
-                          ? "bg-primary text-primary-foreground shadow-xs"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                          ? "border border-amber-300/60 bg-amber-100/55 font-semibold text-amber-950"
+                          : "border border-transparent font-medium text-muted-foreground hover:bg-muted/80 hover:text-foreground"
                       )}
                     >
-                      <Icon className="h-4 w-4 shrink-0" />
+                      <Icon
+                        className={cn(
+                          "h-4 w-4 shrink-0 transition-colors",
+                          isActive
+                            ? "text-amber-700"
+                            : "text-muted-foreground/80 group-hover:text-foreground"
+                        )}
+                      />
                       <span className="truncate">{label}</span>
                     </Link>
                   );
@@ -210,14 +228,15 @@ export function AppSidebar({ onNavigate }: AppSidebarProps) {
         })}
       </nav>
 
-      <Separator />
-      <div className="p-3">
+      <Separator className="opacity-70" />
+      <div className="p-2.5">
         <Button
           variant="ghost"
-          className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+          size="sm"
+          className="w-full justify-start rounded-lg text-[13px] font-medium text-rose-700 hover:bg-rose-100/60 hover:text-rose-800"
           onClick={() => setLogoutOpen(true)}
         >
-          <LogOut className="mr-2.5 h-4 w-4" />
+          <LogOut className="mr-2 h-4 w-4" />
           Keluar dari Akun
         </Button>
       </div>

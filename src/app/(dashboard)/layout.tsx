@@ -69,8 +69,8 @@ export default async function DashboardLayout({
 
   return (
     <BranchProvider branches={branches} userProfile={userProfile}>
-      <div className="flex min-h-screen bg-muted/20">
-        <aside className="hidden w-64 shrink-0 border-r bg-card lg:block">
+      <div className="flex min-h-screen overflow-x-clip bg-background">
+        <aside className="hidden w-60 shrink-0 border-r border-border bg-sidebar lg:block">
           <div className="sticky top-0 h-screen">
             <AppSidebar />
           </div>
@@ -78,17 +78,19 @@ export default async function DashboardLayout({
 
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar userEmail={user.email ?? ""} />
-          <main className="flex-1 p-4 lg:p-6">
-            {!userProfile && (
-              <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-                Profil pengguna (<code>public.profiles</code>) tidak dapat dimuat
-                untuk akun <strong>{user.email}</strong>
-                {profileErrorMessage ? ` (${profileErrorMessage})` : ""}.
-                Pastikan migrasi SQL, GRANT akses, dan role <code>owner</code>{" "}
-                sudah dijalankan di Supabase SQL Editor.
-              </div>
-            )}
-            <KaryawanRouteGuard>{children}</KaryawanRouteGuard>
+          <main className="min-w-0 flex-1 p-3 sm:p-4 lg:p-5">
+            <div className="mx-auto w-full max-w-[1240px]">
+              {!userProfile && (
+                <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                  Profil pengguna (<code>public.profiles</code>) tidak dapat dimuat
+                  untuk akun <strong>{user.email}</strong>
+                  {profileErrorMessage ? ` (${profileErrorMessage})` : ""}.
+                  Pastikan migrasi SQL, GRANT akses, dan role <code>owner</code>{" "}
+                  sudah dijalankan di Supabase SQL Editor.
+                </div>
+              )}
+              <KaryawanRouteGuard>{children}</KaryawanRouteGuard>
+            </div>
           </main>
         </div>
       </div>

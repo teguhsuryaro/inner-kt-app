@@ -10,6 +10,7 @@ import { Building2, Loader2, Pencil, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useBranch } from "@/contexts/branch-context";
 import { USER_ROLES } from "@/lib/constants";
+import { logActivity } from "@/lib/audit-log";
 import type { Cabang } from "@/types/database";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -173,6 +174,46 @@ export default function CabangPage() {
       return;
     }
 
+    const skemaChanged =
+      editing &&
+      (Number(editing.persen_gaji ?? 45) !== payload.persen_gaji ||
+        Number(editing.persen_dividen ?? 50) !== payload.persen_dividen ||
+        Number(editing.persen_kas ?? 5) !== payload.persen_kas);
+
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: editing?.id ?? null,
+      module: "master",
+      action: editing
+        ? skemaChanged
+          ? "composition_change"
+          : "edit"
+        : "create",
+      entityId: editing?.id ?? null,
+      entityLabel: `${payload.kode_cabang} — ${payload.nama_cabang}`,
+      summary: editing
+        ? skemaChanged
+          ? `Mengubah skema bagi hasil default cabang ${payload.nama_cabang} (${payload.persen_gaji}% / ${payload.persen_dividen}% / ${payload.persen_kas}%)`
+          : `Memperbarui data cabang ${payload.nama_cabang}`
+        : `Menambahkan cabang baru ${payload.nama_cabang}`,
+      beforeData: editing
+        ? {
+            nama_cabang: editing.nama_cabang,
+            persen_gaji: Number(editing.persen_gaji ?? 45),
+            persen_dividen: Number(editing.persen_dividen ?? 50),
+            persen_kas: Number(editing.persen_kas ?? 5),
+            is_active: editing.is_active,
+          }
+        : null,
+      afterData: {
+        nama_cabang: payload.nama_cabang,
+        persen_gaji: payload.persen_gaji,
+        persen_dividen: payload.persen_dividen,
+        persen_kas: payload.persen_kas,
+        is_active: payload.is_active,
+      },
+    });
+
     toast.success(
       editing ? "Cabang berhasil diperbarui." : "Cabang baru berhasil ditambahkan."
     );
@@ -185,7 +226,7 @@ export default function CabangPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Manajemen Cabang</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Manajemen Cabang</h1>
           <p className="text-sm text-muted-foreground">
             Kelola daftar cabang operasional Kanal Tiga.
           </p>
@@ -209,7 +250,69 @@ export default function CabangPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat data cabang...
+              </div>
+            ) : items.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada data cabang.
+              </div>
+            ) : (
+              items.map((item) => (
+                <div
+                  key={`m-${item.id}`}
+                  className="rounded-xl border bg-card p-3.5 space-y-2 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">
+                        {item.nama_cabang}
+                      </div>
+                      <div className="font-mono text-[11px] text-muted-foreground">
+                        {item.kode_cabang}
+                      </div>
+                    </div>
+                    <Badge
+                      variant={item.is_active ? "default" : "secondary"}
+                      className="text-[10px]"
+                    >
+                      {item.is_active ? "Aktif" : "Nonaktif"}
+                    </Badge>
+                  </div>
+                  <div className="text-muted-foreground space-y-0.5">
+                    <div>{item.alamat || "-"}</div>
+                    <div>Telp: {item.no_telepon || "-"}</div>
+                    <div>
+                      Skema Bagi Hasil:{" "}
+                      <span className="font-mono font-semibold text-foreground">
+                        {Number(item.persen_gaji ?? 45)}% /{" "}
+                        {Number(item.persen_dividen ?? 50)}% /{" "}
+                        {Number(item.persen_kas ?? 5)}%
+                      </span>
+                    </div>
+                  </div>
+                  {isOwner && (
+                    <div className="border-t pt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => openEdit(item)}
+                      >
+                        <Pencil className="mr-1 h-3 w-3" />
+                        Edit Cabang
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -290,7 +393,7 @@ export default function CabangPage() {
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent preventOutsideClose className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
               {editing ? "Edit Cabang" : "Tambah Cabang Baru"}

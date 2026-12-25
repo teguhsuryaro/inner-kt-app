@@ -10,6 +10,8 @@ import { createClient } from "@/lib/supabase/client";
 import { useBranch } from "@/contexts/branch-context";
 import { USER_ROLES } from "@/lib/constants";
 import { formatRupiah } from "@/lib/formatters";
+import { calcDefaultDiscountPercent } from "@/lib/rental-utils";
+import { logActivity } from "@/lib/audit-log";
 import type { Produk } from "@/types/database";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -64,6 +66,9 @@ const produkSchema = z.object({
     .max(30, "Kode produk maksimal 30 karakter"),
   nama_produk: z.string().trim().min(2, "Nama produk wajib diisi"),
   kategori: z.string().trim().min(1, "Kategori wajib dipilih"),
+  harga_asli_per_hari: z.coerce
+    .number()
+    .min(0, "Harga asli tidak boleh negatif"),
   harga_normal_per_hari: z.coerce
     .number()
     .min(0, "Harga tidak boleh negatif"),
@@ -104,6 +109,7 @@ export default function ProdukPage() {
       kode_produk: "",
       nama_produk: "",
       kategori: "HT",
+      harga_asli_per_hari: 0,
       harga_normal_per_hari: 0,
       harga_khusus_per_hari: 0,
       harga_unsoed_normal_per_hari: 0,
@@ -143,6 +149,7 @@ export default function ProdukPage() {
       kode_produk: "",
       nama_produk: "",
       kategori: "HT",
+      harga_asli_per_hari: 0,
       harga_normal_per_hari: 0,
       harga_khusus_per_hari: 0,
       harga_unsoed_normal_per_hari: 0,
@@ -156,6 +163,7 @@ export default function ProdukPage() {
 
   function openEdit(item: Produk) {
     setEditing(item);
+    const asli = Number(item.harga_asli_per_hari || 0);
     const norm = Number(item.harga_normal_per_hari || 0);
     const khus = Number(item.harga_khusus_per_hari || 0);
     const uNorm = Number(item.harga_unsoed_normal_per_hari || 0);
@@ -171,6 +179,7 @@ export default function ProdukPage() {
       kode_produk: item.kode_produk,
       nama_produk: item.nama_produk,
       kategori: item.kategori ?? "HT",
+      harga_asli_per_hari: asli,
       harga_normal_per_hari: norm,
       harga_khusus_per_hari: khus > 0 ? khus : norm,
       harga_unsoed_normal_per_hari: uNorm,
@@ -185,6 +194,7 @@ export default function ProdukPage() {
   async function onSubmit(values: ProdukFormValues) {
     setSubmitting(true);
     const supabase = createClient();
+    const hargaAsliRaw = Number(values.harga_asli_per_hari || 0);
     const hargaNormal = Number(values.harga_normal_per_hari || 0);
     const hargaKhusus = useUmumMultiDay
       ? Number(values.harga_khusus_per_hari || 0)
@@ -202,6 +212,7 @@ export default function ProdukPage() {
       kode_produk: values.kode_produk.toUpperCase(),
       nama_produk: values.nama_produk,
       kategori: values.kategori,
+      harga_asli_per_hari: hargaAsliRaw > 0 ? hargaAsliRaw : null,
       harga_normal_per_hari: hargaNormal,
       harga_khusus_per_hari: hargaKhusus,
       harga_unsoed_normal_per_hari: unsoedNormal,
@@ -222,6 +233,40 @@ export default function ProdukPage() {
       return;
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: null,
+      module: "master",
+      action: editing ? "edit" : "create",
+      entityId: editing?.id ?? null,
+      entityLabel: `${payload.kode_produk} — ${payload.nama_produk}`,
+      summary: editing
+        ? `Memperbarui produk & tarif ${payload.nama_produk}`
+        : `Menambahkan produk baru ${payload.nama_produk}`,
+      beforeData: editing
+        ? {
+            nama_produk: editing.nama_produk,
+            harga_asli_per_hari: editing.harga_asli_per_hari ?? 0,
+            harga_normal_per_hari: editing.harga_normal_per_hari,
+            harga_khusus_per_hari: editing.harga_khusus_per_hari,
+            harga_unsoed_normal_per_hari: editing.harga_unsoed_normal_per_hari,
+            harga_unsoed_khusus_per_hari: editing.harga_unsoed_khusus_per_hari,
+            nilai_aset_per_unit: editing.nilai_aset_per_unit,
+            is_active: editing.is_active,
+          }
+        : null,
+      afterData: {
+        nama_produk: payload.nama_produk,
+        harga_asli_per_hari: payload.harga_asli_per_hari ?? 0,
+        harga_normal_per_hari: payload.harga_normal_per_hari,
+        harga_khusus_per_hari: payload.harga_khusus_per_hari,
+        harga_unsoed_normal_per_hari: payload.harga_unsoed_normal_per_hari,
+        harga_unsoed_khusus_per_hari: payload.harga_unsoed_khusus_per_hari,
+        nilai_aset_per_unit: payload.nilai_aset_per_unit,
+        is_active: payload.is_active,
+      },
+    });
+
     toast.success(
       editing
         ? "Produk berhasil diperbarui."
@@ -235,7 +280,7 @@ export default function ProdukPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Katalog Produk</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Katalog Produk</h1>
           <p className="text-sm text-muted-foreground">
             Kelola produk sewa, tarif umum (1 hari / &ge; 2 hari), dan tarif
             khusus Mahasiswa Unsoed.
@@ -261,7 +306,137 @@ export default function ProdukPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat katalog produk...
+              </div>
+            ) : items.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada produk terdaftar.
+              </div>
+            ) : (
+              items.map((p) => {
+                const umumPct = calcDefaultDiscountPercent(
+                  p.harga_asli_per_hari,
+                  p.harga_normal_per_hari
+                );
+                const unsoedPct = calcDefaultDiscountPercent(
+                  p.harga_asli_per_hari,
+                  p.harga_unsoed_normal_per_hari
+                );
+                return (
+                  <div
+                    key={`m-${p.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold">
+                          {p.nama_produk}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                          <span className="font-mono text-[11px]">
+                            {p.kode_produk}
+                          </span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {p.kategori || "-"}
+                          </Badge>
+                        </div>
+                      </div>
+                      <Badge
+                        variant={p.is_active ? "default" : "secondary"}
+                        className="shrink-0 text-[10px]"
+                      >
+                        {p.is_active ? "Aktif" : "Nonaktif"}
+                      </Badge>
+                    </div>
+
+                    {Number(p.harga_asli_per_hari || 0) > 0 && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Harga Asli:{" "}
+                        <span className="line-through">
+                          {formatRupiah(Number(p.harga_asli_per_hari))}/hr
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-2">
+                      <div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Tarif Umum
+                        </div>
+                        <div className="font-semibold tabular-nums">
+                          {formatRupiah(p.harga_normal_per_hari)}
+                          {umumPct > 0 && (
+                            <span className="ml-1 text-[10px] text-emerald-700">
+                              −{umumPct}%
+                            </span>
+                          )}
+                        </div>
+                        {Number(p.harga_khusus_per_hari) > 0 &&
+                          Number(p.harga_khusus_per_hari) !==
+                            Number(p.harga_normal_per_hari) && (
+                            <div className="text-[10px] text-emerald-600 tabular-nums">
+                              ≥2 hr: {formatRupiah(p.harga_khusus_per_hari)}
+                            </div>
+                          )}
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-muted-foreground">
+                          Tarif Unsoed
+                        </div>
+                        {Number(p.harga_unsoed_normal_per_hari) > 0 ? (
+                          <>
+                            <div className="font-semibold text-blue-600 tabular-nums">
+                              {formatRupiah(p.harga_unsoed_normal_per_hari)}
+                              {unsoedPct > 0 && (
+                                <span className="ml-1 text-[10px] text-emerald-700">
+                                  −{unsoedPct}%
+                                </span>
+                              )}
+                            </div>
+                            {Number(p.harga_unsoed_khusus_per_hari) > 0 &&
+                              Number(p.harga_unsoed_khusus_per_hari) !==
+                                Number(p.harga_unsoed_normal_per_hari) && (
+                                <div className="text-[10px] text-blue-500 tabular-nums">
+                                  ≥2 hr:{" "}
+                                  {formatRupiah(p.harga_unsoed_khusus_per_hari)}
+                                </div>
+                              )}
+                          </>
+                        ) : (
+                          <div className="text-[11px] text-muted-foreground">
+                            Ikut Umum
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between border-t pt-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        Nilai Aset: {formatRupiah(p.nilai_aset_per_unit)}/unit
+                      </span>
+                      {isOwner && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => openEdit(p)}
+                        >
+                          <Pencil className="mr-1 h-3 w-3" />
+                          Edit
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -305,7 +480,16 @@ export default function ProdukPage() {
                         {p.kode_produk}
                       </TableCell>
                       <TableCell className="font-medium">
-                        {p.nama_produk}
+                        <div>{p.nama_produk}</div>
+                        {Number(p.harga_asli_per_hari || 0) > 0 && (
+                          <div className="text-[11px] font-normal text-muted-foreground">
+                            Harga Asli:{" "}
+                            <span className="line-through">
+                              {formatRupiah(Number(p.harga_asli_per_hari))}
+                            </span>
+                            /hr
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline">{p.kategori || "-"}</Badge>
@@ -313,12 +497,38 @@ export default function ProdukPage() {
                       <TableCell className="text-right text-xs">
                         <div className="font-medium">
                           {formatRupiah(p.harga_normal_per_hari)}
+                          {calcDefaultDiscountPercent(
+                            p.harga_asli_per_hari,
+                            p.harga_normal_per_hari
+                          ) > 0 && (
+                            <span className="ml-1 rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              −
+                              {calcDefaultDiscountPercent(
+                                p.harga_asli_per_hari,
+                                p.harga_normal_per_hari
+                              )}
+                              %
+                            </span>
+                          )}
                         </div>
                         {Number(p.harga_khusus_per_hari) > 0 &&
                         Number(p.harga_khusus_per_hari) !==
                           Number(p.harga_normal_per_hari) ? (
                           <div className="text-emerald-600 dark:text-emerald-400">
                             &ge;2 hr: {formatRupiah(p.harga_khusus_per_hari)}
+                            {calcDefaultDiscountPercent(
+                              p.harga_asli_per_hari,
+                              p.harga_khusus_per_hari
+                            ) > 0 && (
+                              <span className="ml-1 text-[10px] font-semibold">
+                                (−
+                                {calcDefaultDiscountPercent(
+                                  p.harga_asli_per_hari,
+                                  p.harga_khusus_per_hari
+                                )}
+                                %)
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <div className="text-muted-foreground">
@@ -332,6 +542,19 @@ export default function ProdukPage() {
                           <>
                             <div className="font-medium text-blue-600 dark:text-blue-400">
                               {formatRupiah(p.harga_unsoed_normal_per_hari)}
+                              {calcDefaultDiscountPercent(
+                                p.harga_asli_per_hari,
+                                p.harga_unsoed_normal_per_hari
+                              ) > 0 && (
+                                <span className="ml-1 rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  −
+                                  {calcDefaultDiscountPercent(
+                                    p.harga_asli_per_hari,
+                                    p.harga_unsoed_normal_per_hari
+                                  )}
+                                  %
+                                </span>
+                              )}
                             </div>
                             {Number(p.harga_unsoed_khusus_per_hari) > 0 &&
                             Number(p.harga_unsoed_khusus_per_hari) !==
@@ -339,6 +562,19 @@ export default function ProdukPage() {
                               <div className="text-blue-500">
                                 &ge;2 hr:{" "}
                                 {formatRupiah(p.harga_unsoed_khusus_per_hari)}
+                                {calcDefaultDiscountPercent(
+                                  p.harga_asli_per_hari,
+                                  p.harga_unsoed_khusus_per_hari
+                                ) > 0 && (
+                                  <span className="ml-1 text-[10px] font-semibold text-emerald-700">
+                                    (−
+                                    {calcDefaultDiscountPercent(
+                                      p.harga_asli_per_hari,
+                                      p.harga_unsoed_khusus_per_hari
+                                    )}
+                                    %)
+                                  </span>
+                                )}
                               </div>
                             ) : (
                               <div className="text-muted-foreground">
@@ -382,7 +618,10 @@ export default function ProdukPage() {
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto p-5 sm:max-w-lg sm:p-6">
+        <DialogContent
+          preventOutsideClose
+          className="max-h-[90vh] overflow-y-auto p-5 sm:max-w-lg sm:p-6"
+        >
           <DialogHeader>
             <DialogTitle>
               {editing ? "Edit Produk" : "Tambah Produk Baru"}
@@ -446,6 +685,97 @@ export default function ProdukPage() {
                 <p className="text-xs text-destructive">
                   {form.formState.errors.nama_produk.message}
                 </p>
+              )}
+            </div>
+
+            {/* Seksi 0: Harga Asli / Pasaran (Opsional — untuk Harga Coret & Double Diskon) */}
+            <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3.5">
+              <div>
+                <Label
+                  htmlFor="harga_asli_per_hari"
+                  className="text-xs font-semibold text-emerald-800 dark:text-emerald-300"
+                >
+                  Harga Asli / Pasaran per Hari (Opsional)
+                </Label>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Isi jika ingin menampilkan harga coret &amp; persentase diskon
+                  promo otomatis di Nota. Kosongkan atau isi 0 jika tanpa harga
+                  coret.
+                </p>
+              </div>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                  Rp
+                </span>
+                <Input
+                  id="harga_asli_per_hari"
+                  type="number"
+                  min={0}
+                  className="pl-9 bg-background"
+                  placeholder="0 (tanpa harga coret)"
+                  onFocus={(e) => e.currentTarget.select()}
+                  {...form.register("harga_asli_per_hari")}
+                />
+              </div>
+              {Number(form.watch("harga_asli_per_hari") || 0) > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+                  {[
+                    {
+                      label: "Umum 1 hr",
+                      price: Number(form.watch("harga_normal_per_hari") || 0),
+                    },
+                    ...(useUmumMultiDay
+                      ? [
+                          {
+                            label: "Umum ≥2 hr",
+                            price: Number(
+                              form.watch("harga_khusus_per_hari") || 0
+                            ),
+                          },
+                        ]
+                      : []),
+                    ...(useUnsoedPrice
+                      ? [
+                          {
+                            label: "Unsoed 1 hr",
+                            price: Number(
+                              form.watch("harga_unsoed_normal_per_hari") || 0
+                            ),
+                          },
+                          ...(useUnsoedMultiDay
+                            ? [
+                                {
+                                  label: "Unsoed ≥2 hr",
+                                  price: Number(
+                                    form.watch("harga_unsoed_khusus_per_hari") ||
+                                      0
+                                  ),
+                                },
+                              ]
+                            : []),
+                        ]
+                      : []),
+                  ].map((entry) => {
+                    const asliVal = Number(
+                      form.watch("harga_asli_per_hari") || 0
+                    );
+                    const pct = calcDefaultDiscountPercent(
+                      asliVal,
+                      entry.price
+                    );
+                    if (pct <= 0) return null;
+                    return (
+                      <Badge
+                        key={entry.label}
+                        variant="secondary"
+                        className="bg-emerald-100 text-emerald-800 text-[10px]"
+                      >
+                        {entry.label}: Diskon {pct}% (Hemat{" "}
+                        {formatRupiah(asliVal - entry.price)}/hr)
+                      </Badge>
+                    );
+                  })}
+                </div>
               )}
             </div>
 

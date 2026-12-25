@@ -62,6 +62,20 @@ export function getUnitPriceForDuration(
   };
 }
 
+/**
+ * Menghitung persentase diskon default otomatis dari Harga Asli (pasaran) vs Harga Jual berlaku.
+ * Mengembalikan 0 jika hargaAsli kosong, <= 0, atau <= hargaJual.
+ */
+export function calcDefaultDiscountPercent(
+  hargaAsli: number | null | undefined,
+  hargaJual: number
+): number {
+  const asli = Number(hargaAsli || 0);
+  const jual = Number(hargaJual || 0);
+  if (asli <= 0 || asli <= jual) return 0;
+  return Math.round(((asli - jual) / asli) * 100);
+}
+
 export function generateKodePemesanan(): string {
   const now = new Date();
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(

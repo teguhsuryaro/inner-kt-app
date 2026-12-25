@@ -32,6 +32,7 @@ import {
   type BensinDistribusiItem,
 } from "@/lib/finance-utils";
 import { downloadElementAsJpg, downloadElementAsPdf } from "@/lib/document-export";
+import { logActivity } from "@/lib/audit-log";
 import type {
   PembagianDividenDetail,
   PembagianGajiDetail,
@@ -39,6 +40,7 @@ import type {
 } from "@/types/database";
 import { LaporanTransaksiDocument } from "@/components/documents/laporan-transaksi-document";
 import { Button } from "@/components/ui/button";
+import { CopyCodeButton } from "@/components/ui/copy-code-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -108,6 +110,7 @@ export default function DetailPembagianHasilPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id;
   const { userProfile } = useBranch();
+  const isOwner = userProfile?.role === USER_ROLES.OWNER;
   const canManage =
     userProfile?.role === USER_ROLES.OWNER ||
     userProfile?.role === USER_ROLES.ADMIN_CABANG;
@@ -123,6 +126,16 @@ export default function DetailPembagianHasilPage() {
     | { type: "dividen"; detail: DividenDetailJoin }
     | null
   >(null);
+
+  // Modal Batalkan Dibayar (Undo — khusus Owner)
+  const [undoTarget, setUndoTarget] = useState<
+    | { type: "gaji"; detail: GajiDetailJoin }
+    | { type: "bensin"; detail: BensinDistribusiItem }
+    | { type: "dividen"; detail: DividenDetailJoin }
+    | null
+  >(null);
+  const [undoReason, setUndoReason] = useState("");
+  const [undoing, setUndoing] = useState(false);
 
   // Modal Ubah Komposisi Gaji (2-arah: Persen <-> Rupiah)
   const [editGajiOpen, setEditGajiOpen] = useState(false);
@@ -261,6 +274,25 @@ export default function DetailPembagianHasilPage() {
         })),
         userId: userProfile?.id ?? null,
       });
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: data.cabang_id,
+        module: "pembagian_hasil",
+        action: "composition_change",
+        entityId: data.id,
+        entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+        summary: `Mengubah skema pool menjadi ${poolGajiNum}% / ${poolDividenNum}% / ${poolKasNum}%`,
+        beforeData: {
+          persen_gaji: persenGaji,
+          persen_dividen: persenDividen,
+          persen_kas: persenKas,
+        },
+        afterData: {
+          persen_gaji: poolGajiNum,
+          persen_dividen: poolDividenNum,
+          persen_kas: poolKasNum,
+        },
+      });
       toast.success(
         `Skema pool transaksi diubah ke ${poolGajiNum}% / ${poolDividenNum}% / ${poolKasNum}% & buku Kas disinkronkan.`
       );
@@ -295,6 +327,193 @@ export default function DetailPembagianHasilPage() {
       .eq("id", phId);
   }
 
+  function openUndoDialog(
+    target:
+      | { type: "gaji"; detail: GajiDetailJoin }
+      | { type: "bensin"; detail: BensinDistribusiItem }
+      | { type: "dividen"; detail: DividenDetailJoin }
+  ) {
+    setUndoTarget(target);
+    setUndoReason("");
+  }
+
+  async function handleConfirmUndo() {
+    if (!data || !undoTarget || !isOwner) return;
+    const reason = undoReason.trim();
+    if (reason.length < 3) {
+      toast.error("Alasan pembatalan wajib diisi (minimal 3 karakter).");
+      return;
+    }
+
+    setUndoing(true);
+    const supabase = createClient();
+    const kodePemesanan = data.pemesanan?.kode_pemesanan ?? data.id;
+
+    try {
+      if (undoTarget.type === "gaji") {
+        const detail = undoTarget.detail;
+        const namaPenerima = detail.karyawan?.nama_karyawan ?? "Karyawan";
+        const { error } = await supabase
+          .from("pembagian_gaji_detail")
+          .update({ sudah_dibayar: false, tanggal_bayar: null })
+          .eq("id", detail.id);
+        if (error) throw new Error(error.message);
+
+        const nextGaji = gajiList.map((g) =>
+          g.id === detail.id
+            ? { ...g, sudah_dibayar: false, tanggal_bayar: null }
+            : g
+        );
+        await syncStatusPembayaran(data.id, nextGaji, dividenList, bensinList);
+
+        await logActivity(supabase, {
+          userProfile,
+          cabangId: data.cabang_id,
+          module: "pembagian_hasil",
+          action: "undo",
+          entityId: data.id,
+          entityLabel: kodePemesanan,
+          summary: `Membatalkan status dibayar gaji ${namaPenerima} (${formatRupiah(detail.nominal)})`,
+          reason,
+          beforeData: {
+            tipe: "Gaji Karyawan",
+            penerima: namaPenerima,
+            nominal: Number(detail.nominal),
+            sudah_dibayar: true,
+            tanggal_bayar: detail.tanggal_bayar,
+          },
+          afterData: {
+            tipe: "Gaji Karyawan",
+            penerima: namaPenerima,
+            nominal: Number(detail.nominal),
+            sudah_dibayar: false,
+            tanggal_bayar: null,
+          },
+        });
+        toast.success(`Status dibayar gaji ${namaPenerima} berhasil dibatalkan.`);
+      } else if (undoTarget.type === "bensin") {
+        const detail = undoTarget.detail;
+        const namaPenerima = detail.karyawan?.nama_karyawan ?? "Pengantar";
+        const { error } = await supabase
+          .from("pengeluaran")
+          .update({ sudah_dibayar: false, tanggal_bayar: null })
+          .eq("id", detail.id);
+        if (error) throw new Error(error.message);
+
+        const nextBensin = bensinList.map((b) =>
+          b.id === detail.id ? { ...b, sudah_dibayar: false } : b
+        );
+        await syncStatusPembayaran(data.id, gajiList, dividenList, nextBensin);
+
+        await logActivity(supabase, {
+          userProfile,
+          cabangId: data.cabang_id,
+          module: "pembagian_hasil",
+          action: "undo",
+          entityId: data.id,
+          entityLabel: kodePemesanan,
+          summary: `Membatalkan status dibayar reimburse bensin ${namaPenerima} (${formatRupiah(detail.nominal)})`,
+          reason,
+          beforeData: {
+            tipe: "Reimburse Bensin",
+            penerima: namaPenerima,
+            nominal: Number(detail.nominal),
+            sudah_dibayar: true,
+          },
+          afterData: {
+            tipe: "Reimburse Bensin",
+            penerima: namaPenerima,
+            nominal: Number(detail.nominal),
+            sudah_dibayar: false,
+          },
+        });
+        toast.success(
+          `Status dibayar reimburse bensin ${namaPenerima} berhasil dibatalkan.`
+        );
+      } else {
+        const detail = undoTarget.detail;
+        const namaPemilik = detail.pemilik?.nama_pemilik ?? "Pemilik";
+        const nominalDiv = Number(detail.nominal || 0);
+
+        const { error } = await supabase
+          .from("pembagian_dividen_detail")
+          .update({ sudah_dibayar: false, tanggal_bayar: null })
+          .eq("id", detail.id);
+        if (error) throw new Error(error.message);
+
+        // WAJIB ambil total_modal_kembali terbaru langsung dari DB untuk sinkronisasi ROI
+        const { data: pemilikRow, error: pemErr } = await supabase
+          .from("pemilik")
+          .select("total_modal_kembali")
+          .eq("id", detail.pemilik_id)
+          .single();
+
+        if (pemErr) throw new Error("Gagal membaca ROI pemilik: " + pemErr.message);
+
+        const currentKembali = Number(pemilikRow?.total_modal_kembali || 0);
+        const nextKembali = Math.max(0, currentKembali - nominalDiv);
+
+        const { error: updPemErr } = await supabase
+          .from("pemilik")
+          .update({ total_modal_kembali: nextKembali })
+          .eq("id", detail.pemilik_id);
+        if (updPemErr) {
+          throw new Error("Gagal menyinkronkan ROI pemilik: " + updPemErr.message);
+        }
+
+        const nextDividen = dividenList.map((d) =>
+          d.id === detail.id
+            ? { ...d, sudah_dibayar: false, tanggal_bayar: null }
+            : d
+        );
+        await syncStatusPembayaran(data.id, gajiList, nextDividen, bensinList);
+
+        await logActivity(supabase, {
+          userProfile,
+          cabangId: data.cabang_id,
+          module: "pembagian_hasil",
+          action: "undo",
+          entityId: data.id,
+          entityLabel: kodePemesanan,
+          summary: `Membatalkan status dibayar dividen ${namaPemilik} (${formatRupiah(nominalDiv)}) & menyinkronkan ROI`,
+          reason,
+          beforeData: {
+            tipe: "Dividen Pemilik",
+            penerima: namaPemilik,
+            produk: detail.produk?.nama_produk ?? "-",
+            nominal: nominalDiv,
+            sudah_dibayar: true,
+            tanggal_bayar: detail.tanggal_bayar,
+            total_modal_kembali_pemilik: currentKembali,
+          },
+          afterData: {
+            tipe: "Dividen Pemilik",
+            penerima: namaPemilik,
+            produk: detail.produk?.nama_produk ?? "-",
+            nominal: nominalDiv,
+            sudah_dibayar: false,
+            tanggal_bayar: null,
+            total_modal_kembali_pemilik: nextKembali,
+          },
+        });
+        toast.success(
+          `Status dibayar dividen ${namaPemilik} dibatalkan & ROI pemilik disinkronkan.`
+        );
+      }
+
+      setUndoTarget(null);
+      setUndoReason("");
+      await fetchData();
+    } catch (err) {
+      toast.error(
+        "Gagal membatalkan status dibayar: " +
+          (err instanceof Error ? err.message : "Unknown error")
+      );
+    } finally {
+      setUndoing(false);
+    }
+  }
+
   async function handlePayConfirm() {
     if (!data || !payConfirm) return;
     const supabase = createClient();
@@ -318,6 +537,21 @@ export default function DetailPembagianHasilPage() {
         g.id === detail.id ? { ...g, sudah_dibayar: true } : g
       );
       await syncStatusPembayaran(data.id, nextGaji, dividenList, bensinList);
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: data.cabang_id,
+        module: "pembagian_hasil",
+        action: "status_change",
+        entityId: data.id,
+        entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+        summary: `Menandai gaji ${detail.karyawan?.nama_karyawan ?? "karyawan"} (${formatRupiah(detail.nominal)}) dibayar`,
+        afterData: {
+          tipe: "Gaji Karyawan",
+          penerima: detail.karyawan?.nama_karyawan ?? "Karyawan",
+          nominal: Number(detail.nominal),
+          sudah_dibayar: true,
+        },
+      });
       toast.success(
         `Gaji ${detail.karyawan?.nama_karyawan ?? "karyawan"} ditandai dibayar.`
       );
@@ -339,6 +573,21 @@ export default function DetailPembagianHasilPage() {
         b.id === detail.id ? { ...b, sudah_dibayar: true } : b
       );
       await syncStatusPembayaran(data.id, gajiList, dividenList, nextBensin);
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: data.cabang_id,
+        module: "pembagian_hasil",
+        action: "status_change",
+        entityId: data.id,
+        entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+        summary: `Menandai reimburse bensin ${detail.karyawan?.nama_karyawan ?? "pengantar"} (${formatRupiah(detail.nominal)}) dibayar`,
+        afterData: {
+          tipe: "Reimburse Bensin",
+          penerima: detail.karyawan?.nama_karyawan ?? "Pengantar",
+          nominal: Number(detail.nominal),
+          sudah_dibayar: true,
+        },
+      });
       toast.success(
         `Reimburse bensin ${detail.karyawan?.nama_karyawan ?? "pengantar"} ditandai dibayar.`
       );
@@ -368,6 +617,21 @@ export default function DetailPembagianHasilPage() {
         d.id === detail.id ? { ...d, sudah_dibayar: true } : d
       );
       await syncStatusPembayaran(data.id, gajiList, nextDividen, bensinList);
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: data.cabang_id,
+        module: "pembagian_hasil",
+        action: "status_change",
+        entityId: data.id,
+        entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+        summary: `Menandai dividen ${detail.pemilik?.nama_pemilik ?? "pemilik"} (${formatRupiah(detail.nominal)}) dibayar`,
+        afterData: {
+          tipe: "Dividen Pemilik",
+          penerima: detail.pemilik?.nama_pemilik ?? "Pemilik",
+          nominal: Number(detail.nominal),
+          sudah_dibayar: true,
+        },
+      });
       toast.success(
         `Dividen ${detail.pemilik?.nama_pemilik ?? "pemilik"} ditandai dibayar.`
       );
@@ -473,6 +737,39 @@ export default function DetailPembagianHasilPage() {
         return;
       }
     }
+
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: data.cabang_id,
+      module: "pembagian_hasil",
+      action: "composition_change",
+      entityId: data.id,
+      entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+      summary: `Mengubah komposisi gaji transaksi ${data.pemesanan?.kode_pemesanan ?? ""}`,
+      reason: gajiAlasan.trim(),
+      beforeData: Object.fromEntries(
+        gajiList.map((g) => [
+          g.karyawan?.nama_karyawan ?? g.id,
+          `${formatPersentase(g.persentase)} (${formatRupiah(g.nominal)})`,
+        ])
+      ),
+      afterData: Object.fromEntries(
+        gajiList.map((g) => {
+          const nom = Math.max(
+            0,
+            Math.round(Number(gajiNominalMap[g.id]) || 0)
+          );
+          const pct =
+            gajiPoolTarget > 0
+              ? Number(((nom / gajiPoolTarget) * 100).toFixed(2))
+              : 0;
+          return [
+            g.karyawan?.nama_karyawan ?? g.id,
+            `${formatPersentase(pct)} (${formatRupiah(nom)})`,
+          ];
+        })
+      ),
+    });
 
     setSavingGaji(false);
     setEditGajiOpen(false);
@@ -594,6 +891,41 @@ export default function DetailPembagianHasilPage() {
       }
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: data.cabang_id,
+      module: "pembagian_hasil",
+      action: "composition_change",
+      entityId: data.id,
+      entityLabel: data.pemesanan?.kode_pemesanan ?? data.id,
+      summary: `Mengubah komposisi dividen transaksi ${data.pemesanan?.kode_pemesanan ?? ""}`,
+      reason: dividenAlasan.trim(),
+      beforeData: Object.fromEntries(
+        dividenList.map((d) => [
+          `${d.produk?.nama_produk ?? "Produk"} — ${d.pemilik?.nama_pemilik ?? "Pemilik"}`,
+          `${formatPersentase(d.persentase_final)} (${formatRupiah(d.nominal)})`,
+        ])
+      ),
+      afterData: Object.fromEntries(
+        dividenProductGroups.flatMap((group) =>
+          group.items.map((d) => {
+            const nom = Math.max(
+              0,
+              Math.round(Number(dividenNominalMap[d.id]) || 0)
+            );
+            const pct =
+              group.poolTarget > 0
+                ? Number(((nom / group.poolTarget) * 100).toFixed(2))
+                : 0;
+            return [
+              `${d.produk?.nama_produk ?? "Produk"} — ${d.pemilik?.nama_pemilik ?? "Pemilik"}`,
+              `${formatPersentase(pct)} (${formatRupiah(nom)})`,
+            ];
+          })
+        )
+      ),
+    });
+
     setSavingDividen(false);
     setEditDividenOpen(false);
     toast.success("Komposisi dividen transaksi berhasil diperbarui.");
@@ -668,6 +1000,7 @@ export default function DetailPembagianHasilPage() {
             <h1 className="text-2xl font-bold tracking-tight font-mono">
               {data.pemesanan?.kode_pemesanan ?? "-"}
             </h1>
+            <CopyCodeButton code={data.pemesanan?.kode_pemesanan} />
             <Badge
               variant={
                 data.status_pembayaran === "lunas"
@@ -685,7 +1018,10 @@ export default function DetailPembagianHasilPage() {
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            {data.pemesanan?.customer?.nama ?? "-"} •{" "}
+            <strong className="text-foreground">
+              {data.pemesanan?.nama_event || data.pemesanan?.customer?.nama || "-"}
+            </strong>{" "}
+            • PIC: {data.pemesanan?.customer?.nama ?? "-"} •{" "}
             {data.cabang?.nama_cabang ?? "-"} • Tanggal:{" "}
             {formatTanggal(data.tanggal_transaksi || data.created_at)}
           </p>
@@ -834,11 +1170,153 @@ export default function DetailPembagianHasilPage() {
             </Button>
           )}
         </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Penerima</TableHead>
+        <CardContent className="p-0">
+          {/* Mobile Card View — Gaji & Bensin */}
+          <div className="space-y-2.5 p-3 md:hidden">
+            {gajiList.length === 0 && bensinList.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                Tidak ada distribusi gaji atau bensin pada transaksi ini.
+              </div>
+            ) : (
+              <>
+                {gajiList.map((g) => (
+                  <div
+                    key={`mg-${g.id}`}
+                    className="rounded-lg border p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">
+                          {g.karyawan?.nama_karyawan ?? "Karyawan"}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Gaji{g.karyawan?.jabatan ? ` (${g.karyawan.jabatan})` : ""} •{" "}
+                          {formatPersentase(g.persentase)}
+                        </div>
+                      </div>
+                      <div className="text-right font-bold tabular-nums">
+                        {formatRupiah(g.nominal)}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 border-t pt-2">
+                      {g.sudah_dibayar ? (
+                        <>
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] gap-1 text-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Dibayar
+                          </Badge>
+                          {isOwner && Number(g.nominal) > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-[11px] text-amber-700"
+                              onClick={() =>
+                                openUndoDialog({ type: "gaji", detail: g })
+                              }
+                            >
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                              Batalkan
+                            </Button>
+                          )}
+                        </>
+                      ) : canManage && Number(g.nominal) > 0 ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          disabled={payingKey === `gaji-${g.id}`}
+                          onClick={() =>
+                            setPayConfirm({ type: "gaji", detail: g })
+                          }
+                        >
+                          Tandai Dibayar
+                        </Button>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px]">
+                          {Number(g.nominal) === 0 ? "Rp 0" : "Belum Dibayar"}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {bensinList.map((b) => (
+                  <div
+                    key={`mb-${b.id}`}
+                    className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1 font-semibold text-amber-800">
+                          <Fuel className="h-3.5 w-3.5" />
+                          {b.karyawan?.nama_karyawan ?? "Pengantar"}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Reimburse Bensin
+                          {b.keterangan ? ` • ${b.keterangan}` : ""}
+                        </div>
+                      </div>
+                      <div className="text-right font-bold tabular-nums">
+                        {formatRupiah(b.nominal)}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 border-t pt-2">
+                      {b.sudah_dibayar ? (
+                        <>
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] gap-1 text-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Dibayar
+                          </Badge>
+                          {isOwner && Number(b.nominal) > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-[11px] text-amber-700"
+                              onClick={() =>
+                                openUndoDialog({ type: "bensin", detail: b })
+                              }
+                            >
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                              Batalkan
+                            </Button>
+                          )}
+                        </>
+                      ) : canManage ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs border-amber-300"
+                          disabled={payingKey === `bensin-${b.id}`}
+                          onClick={() =>
+                            setPayConfirm({ type: "bensin", detail: b })
+                          }
+                        >
+                          Tandai Dibayar
+                        </Button>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px]">
+                          Belum Dibayar
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Penerima</TableHead>
                 <TableHead>Komponen</TableHead>
                 <TableHead className="text-center">Porsi</TableHead>
                 <TableHead className="text-right">Nominal</TableHead>
@@ -881,13 +1359,29 @@ export default function DetailPembagianHasilPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         {g.sudah_dibayar ? (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] gap-1 text-emerald-700"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Dibayar
-                          </Badge>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Badge
+                              variant="secondary"
+                              className="text-[10px] gap-1 text-emerald-700"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Dibayar
+                            </Badge>
+                            {isOwner && Number(g.nominal) > 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[11px] text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                                onClick={() =>
+                                  openUndoDialog({ type: "gaji", detail: g })
+                                }
+                              >
+                                <RotateCcw className="mr-1 h-3 w-3" />
+                                Batalkan
+                              </Button>
+                            )}
+                          </div>
                         ) : canManage && Number(g.nominal) > 0 ? (
                           <Button
                             size="sm"
@@ -936,13 +1430,29 @@ export default function DetailPembagianHasilPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         {b.sudah_dibayar ? (
-                          <Badge
-                            variant="secondary"
-                            className="text-[10px] gap-1 text-emerald-700"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Dibayar
-                          </Badge>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Badge
+                              variant="secondary"
+                              className="text-[10px] gap-1 text-emerald-700"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Dibayar
+                            </Badge>
+                            {isOwner && Number(b.nominal) > 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[11px] text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                                onClick={() =>
+                                  openUndoDialog({ type: "bensin", detail: b })
+                                }
+                              >
+                                <RotateCcw className="mr-1 h-3 w-3" />
+                                Batalkan
+                              </Button>
+                            )}
+                          </div>
                         ) : canManage ? (
                           <Button
                             size="sm"
@@ -967,6 +1477,7 @@ export default function DetailPembagianHasilPage() {
               )}
             </TableBody>
           </Table>
+          </div>
         </CardContent>
       </Card>
 
@@ -998,11 +1509,86 @@ export default function DetailPembagianHasilPage() {
             </Button>
           )}
         </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Produk</TableHead>
+        <CardContent className="p-0">
+          {/* Mobile Card View — Dividen */}
+          <div className="space-y-2.5 p-3 md:hidden">
+            {dividenList.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                Tidak ada distribusi dividen pada transaksi ini.
+              </div>
+            ) : (
+              dividenList.map((d) => (
+                <div
+                  key={`md-${d.id}`}
+                  className="rounded-lg border p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">
+                        {d.pemilik?.nama_pemilik ?? "Pemilik"}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {d.produk?.nama_produk ?? "Produk"} •{" "}
+                        {formatPersentase(d.persentase_final)}
+                      </div>
+                    </div>
+                    <div className="text-right font-bold tabular-nums">
+                      {formatRupiah(d.nominal)}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5 border-t pt-2">
+                    {d.sudah_dibayar ? (
+                      <>
+                        <Badge
+                          variant="secondary"
+                          className="text-[10px] gap-1 text-emerald-700"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          Dibayar
+                        </Badge>
+                        {isOwner && Number(d.nominal) > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-[11px] text-amber-700"
+                            onClick={() =>
+                              openUndoDialog({ type: "dividen", detail: d })
+                            }
+                          >
+                            <RotateCcw className="mr-1 h-3 w-3" />
+                            Batalkan
+                          </Button>
+                        )}
+                      </>
+                    ) : canManage && Number(d.nominal) > 0 ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        disabled={payingKey === `div-${d.id}`}
+                        onClick={() =>
+                          setPayConfirm({ type: "dividen", detail: d })
+                        }
+                      >
+                        Tandai Dibayar
+                      </Button>
+                    ) : (
+                      <Badge variant="outline" className="text-[10px]">
+                        {Number(d.nominal) === 0 ? "Rp 0" : "Belum Dibayar"}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Produk</TableHead>
                 <TableHead>Pemilik</TableHead>
                 <TableHead className="text-center">Porsi</TableHead>
                 <TableHead className="text-right">Nominal</TableHead>
@@ -1045,13 +1631,29 @@ export default function DetailPembagianHasilPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       {d.sudah_dibayar ? (
-                        <Badge
-                          variant="secondary"
-                          className="text-[10px] gap-1 text-emerald-700"
-                        >
-                          <CheckCircle2 className="h-3 w-3" />
-                          Dibayar
-                        </Badge>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] gap-1 text-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Dibayar
+                          </Badge>
+                          {isOwner && Number(d.nominal) > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[11px] text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                              onClick={() =>
+                                openUndoDialog({ type: "dividen", detail: d })
+                              }
+                            >
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                              Batalkan
+                            </Button>
+                          )}
+                        </div>
                       ) : canManage && Number(d.nominal) > 0 ? (
                         <Button
                           size="sm"
@@ -1075,6 +1677,7 @@ export default function DetailPembagianHasilPage() {
               )}
             </TableBody>
           </Table>
+          </div>
         </CardContent>
       </Card>
 
@@ -1090,7 +1693,51 @@ export default function DetailPembagianHasilPage() {
               transaksi ini.
             </CardDescription>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
+          <CardContent className="p-0">
+            {/* Mobile Card View — Ringkasan Total Hak per Orang */}
+            <div className="space-y-2.5 p-3 md:hidden">
+              {txSummary.perAkun.map((a) => (
+                <div
+                  key={`ms-${a.key}`}
+                  className="rounded-lg border bg-muted/20 p-3 text-xs space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-semibold break-words">{a.nama}</span>
+                    {a.sisa > 0 ? (
+                      <span className="shrink-0 font-bold text-amber-600 tabular-nums">
+                        Sisa {formatRupiah(a.sisa)}
+                      </span>
+                    ) : (
+                      <Badge variant="secondary" className="shrink-0 text-[10px]">
+                        Lunas
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-background/80 p-2.5 text-[11px] tabular-nums sm:grid-cols-3">
+                    <div className="flex items-center justify-between sm:block">
+                      <div className="text-[10.5px] text-muted-foreground">Gaji</div>
+                      <div className="font-medium">{formatRupiah(a.gajiTotal)}</div>
+                    </div>
+                    <div className="flex items-center justify-between sm:block">
+                      <div className="text-[10.5px] text-muted-foreground">Bensin</div>
+                      <div className="font-medium text-amber-700">
+                        {a.bensinTotal > 0 ? formatRupiah(a.bensinTotal) : "-"}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between sm:block">
+                      <div className="text-[10.5px] text-muted-foreground">Dividen</div>
+                      <div className="font-medium">{formatRupiah(a.dividenTotal)}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between border-t pt-1.5 text-[11px] tabular-nums">
+                    <span className="text-muted-foreground">Total Hak</span>
+                    <span className="font-semibold">{formatRupiah(a.totalHak)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1135,6 +1782,7 @@ export default function DetailPembagianHasilPage() {
                 ))}
               </TableBody>
             </Table>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -1590,6 +2238,107 @@ export default function DetailPembagianHasilPage() {
         loading={payingKey !== null}
         onConfirm={handlePayConfirm}
       />
+
+      {/* Modal Batalkan Dibayar (Undo — Khusus Owner + Wajib Alasan) */}
+      <Dialog
+        open={Boolean(undoTarget)}
+        onOpenChange={(open) => {
+          if (!open && !undoing) {
+            setUndoTarget(null);
+            setUndoReason("");
+          }
+        }}
+      >
+        <DialogContent preventOutsideClose className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-700">
+              <RotateCcw className="h-4 w-4" />
+              Batalkan Status Dibayar?
+            </DialogTitle>
+            <DialogDescription>
+              Tindakan ini akan mengembalikan status item menjadi{" "}
+              <strong>Belum Dibayar</strong> dan tercatat permanen di Riwayat
+              Aktivitas.
+            </DialogDescription>
+          </DialogHeader>
+
+          {undoTarget && (
+            <div className="space-y-3 text-sm">
+              <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                <div>
+                  <span className="text-muted-foreground">Komponen: </span>
+                  <span className="font-semibold">
+                    {undoTarget.type === "gaji"
+                      ? "Gaji Karyawan"
+                      : undoTarget.type === "bensin"
+                        ? "Reimburse Bensin"
+                        : "Dividen Pemilik Modal"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Penerima: </span>
+                  <span className="font-semibold">
+                    {undoTarget.type === "gaji"
+                      ? (undoTarget.detail.karyawan?.nama_karyawan ?? "Karyawan")
+                      : undoTarget.type === "bensin"
+                        ? (undoTarget.detail.karyawan?.nama_karyawan ??
+                          "Pengantar")
+                        : (undoTarget.detail.pemilik?.nama_pemilik ??
+                          "Pemilik")}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Nominal: </span>
+                  <span className="font-semibold">
+                    {formatRupiah(undoTarget.detail.nominal)}
+                  </span>
+                </div>
+                {undoTarget.type === "dividen" && (
+                  <p className="pt-1 text-[11px] text-amber-700">
+                    Total modal kembali (ROI) pemilik akan otomatis dikurangi{" "}
+                    <strong>{formatRupiah(undoTarget.detail.nominal)}</strong>.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="undo-reason">Alasan Pembatalan *</Label>
+                <Textarea
+                  id="undo-reason"
+                  rows={3}
+                  placeholder="Contoh: Salah klik tandai dibayar / revisi komposisi pembagian..."
+                  value={undoReason}
+                  onChange={(e) => setUndoReason(e.target.value)}
+                  disabled={undoing}
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={undoing}
+              onClick={() => {
+                setUndoTarget(null);
+                setUndoReason("");
+              }}
+            >
+              Tutup
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={undoing || undoReason.trim().length < 3}
+              onClick={handleConfirmUndo}
+            >
+              {undoing && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Ya, Batalkan Dibayar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Off-screen Printable Document for PDF / JPG Export */}
       <div

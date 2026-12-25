@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -60,22 +61,22 @@ export function Topbar({ userEmail }: TopbarProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/60 sm:px-4 lg:px-6">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-sidebar/95 px-3 backdrop-blur-md supports-[backdrop-filter]:bg-sidebar/85 sm:px-4 lg:px-5">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger
               render={
                 <Button
                   variant="outline"
                   size="icon"
-                  className="shrink-0 lg:hidden"
+                  className="h-9 w-9 shrink-0 rounded-xl lg:hidden"
                   aria-label="Buka menu navigasi"
                 />
               }
             >
               <Menu className="h-5 w-5" />
             </SheetTrigger>
-            <SheetContent side="left" className="w-64 p-0">
+            <SheetContent side="left" className="w-[272px] max-w-[85vw] p-0">
               <SheetHeader className="sr-only">
                 <SheetTitle>Navigasi Inner KT</SheetTitle>
               </SheetHeader>
@@ -96,7 +97,7 @@ export function Topbar({ userEmail }: TopbarProps) {
                 />
               }
             >
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/10 text-primary">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full border border-amber-200/80 bg-amber-50 text-amber-700">
                 <User className="h-4 w-4" />
               </div>
               <div className="hidden flex-col items-start text-left md:flex">
@@ -109,19 +110,21 @@ export function Topbar({ userEmail }: TopbarProps) {
               </div>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel className="font-normal">
-                <div className="flex flex-col space-y-1">
-                  <p className="text-sm font-medium leading-none">
-                    {displayName}
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {userEmail}
-                  </p>
-                  <Badge variant="outline" className="mt-1 w-fit text-[10px]">
-                    {roleLabel}
-                  </Badge>
-                </div>
-              </DropdownMenuLabel>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col space-y-1">
+                    <p className="text-sm font-medium leading-none">
+                      {displayName}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {userEmail}
+                    </p>
+                    <Badge variant="outline" className="mt-1 w-fit text-[10px]">
+                      {roleLabel}
+                    </Badge>
+                  </div>
+                </DropdownMenuLabel>
+              </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => setLogoutOpen(true)}
@@ -137,11 +140,11 @@ export function Topbar({ userEmail }: TopbarProps) {
             variant="outline"
             size="sm"
             onClick={() => setLogoutOpen(true)}
-            className="gap-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            className="hidden gap-1.5 rounded-xl border-rose-200/70 text-rose-600 hover:bg-rose-50 hover:text-rose-700 sm:inline-flex"
             title="Keluar dari akun"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Keluar</span>
+            <span>Keluar</span>
           </Button>
         </div>
       </header>

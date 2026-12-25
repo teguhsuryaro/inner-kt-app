@@ -257,7 +257,7 @@ export default function AkunPenggunaPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Akun Pengguna</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Akun Pengguna</h1>
           <p className="text-sm text-muted-foreground">
             Daftarkan akun orang terlebih dahulu agar Pemilik &amp; Karyawan
             selalu terhubung ke satu identitas yang sama.
@@ -293,7 +293,78 @@ export default function AkunPenggunaPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto rounded-md border">
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat daftar akun...
+              </div>
+            ) : profiles.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada akun terdaftar.
+              </div>
+            ) : (
+              profiles.map((p) => {
+                const isPemilik = roleMap.pemilikSet.has(p.id);
+                const karList = roleMap.karyawanByProfile.get(p.id) ?? [];
+                return (
+                  <div
+                    key={`m-${p.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">
+                          {p.nama_lengkap}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          {p.email}
+                        </div>
+                      </div>
+                      <Badge
+                        variant={p.is_active ? "default" : "secondary"}
+                        className="shrink-0 text-[10px]"
+                      >
+                        {p.is_active ? "Aktif" : "Nonaktif"}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <Badge variant="outline" className="text-[10px]">
+                        {USER_ROLE_LABEL[p.role] ?? p.role}
+                      </Badge>
+                      {isPemilik && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          Pemilik Modal
+                        </Badge>
+                      )}
+                      {karList.map((k, idx) => (
+                        <Badge
+                          key={idx}
+                          variant="secondary"
+                          className="text-[10px]"
+                        >
+                          Karyawan: {k.jabatan || "Staff"}
+                        </Badge>
+                      ))}
+                    </div>
+                    <div className="border-t pt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => openEdit(p)}
+                      >
+                        <Pencil className="mr-1 h-3 w-3" />
+                        Edit Akun
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded-md border md:block">
             <Table>
               <TableHeader>
                 <TableRow>

@@ -1,7 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   addMonths,
   eachDayOfInterval,
@@ -20,12 +27,15 @@ import { toast } from "sonner";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Boxes,
   Building2,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
+  List,
   Loader2,
   MapPin,
   Package,
@@ -40,7 +50,7 @@ import {
   USER_ROLES,
   type StatusPemesanan,
 } from "@/lib/constants";
-import { cn } from "@/lib/utils";
+import { cn, formatWhatsAppUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -50,6 +60,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { StockAvailabilityCalendar } from "@/components/kalender/stock-availability-calendar";
 
 interface KalenderBookingRow {
   id: string;
@@ -89,8 +101,19 @@ interface CalendarAgendaItem {
 
 const WEEKDAY_HEADERS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
 
-export default function KalenderPage() {
+function KalenderPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "stok" ? "stok" : "jadwal";
+  const [mainTab, setMainTab] = useState<string>(initialTab);
+
+  useEffect(() => {
+    const paramTab = searchParams.get("tab");
+    if (paramTab === "stok" || paramTab === "jadwal") {
+      setMainTab(paramTab);
+    }
+  }, [searchParams]);
+
   const { selectedBranchId, userProfile } = useBranch();
   const isKaryawan = userProfile?.role === USER_ROLES.KARYAWAN;
 
@@ -99,7 +122,13 @@ export default function KalenderPage() {
   );
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
   const [typeFilter, setTypeFilter] = useState<"semua" | AgendaType>("semua");
-  const [showCompleted, setShowCompleted] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<
+    "semua" | "aktif" | "selesai"
+  >("semua");
+  const [mobileView, setMobileView] = useState<"kalender" | "daftar">(
+    "kalender"
+  );
+  const detailPanelRef = useRef<HTMLDivElement>(null);
 
   const [bookings, setBookings] = useState<KalenderBookingRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,9 +137,12 @@ export default function KalenderPage() {
     setLoading(true);
     const supabase = createClient();
 
-    const activeStatuses = showCompleted
-      ? ["sudah_dp", "berlangsung", "selesai"]
-      : ["sudah_dp", "berlangsung"];
+    const activeStatuses =
+      statusFilter === "aktif"
+        ? ["sudah_dp", "berlangsung"]
+        : statusFilter === "selesai"
+          ? ["selesai"]
+          : ["sudah_dp", "berlangsung", "selesai"];
 
     let query = supabase
       .from("pemesanan")
@@ -132,7 +164,7 @@ export default function KalenderPage() {
       setBookings((data ?? []) as unknown as KalenderBookingRow[]);
     }
     setLoading(false);
-  }, [selectedBranchId, showCompleted]);
+  }, [selectedBranchId, statusFilter]);
 
   useEffect(() => {
     fetchSchedules();
@@ -201,6 +233,11 @@ export default function KalenderPage() {
     [agendaByDate, selectedDateKey]
   );
 
+  const monthAgendas = useMemo(
+    () => allAgendas.filter((item) => isSameMonth(item.dateTime, currentMonth)),
+    [allAgendas, currentMonth]
+  );
+
   // Statistik bulan yang sedang dilihat
   const monthStats = useMemo(() => {
     const todayKey = format(new Date(), "yyyy-MM-dd");
@@ -242,13 +279,89 @@ export default function KalenderPage() {
             Jadwal &amp; Kalender
           </h1>
           <p className="text-sm text-muted-foreground">
-            Jadwal pengantaran &amp; pengambilan barang otomatis dari transaksi
-            aktif.
+            Pantau jadwal antar/jemput barang serta peta ketersediaan stok per
+            tanggal.
           </p>
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border bg-card p-0.5">
+      <Tabs
+        value={mainTab}
+        onValueChange={(v) => setMainTab(v ?? "jadwal")}
+        className="space-y-4"
+      >
+        <TabsList>
+          <TabsTrigger value="jadwal" className="gap-1.5">
+            <CalendarDays className="h-3.5 w-3.5" />
+            Jadwal Antar &amp; Jemput
+          </TabsTrigger>
+          <TabsTrigger value="stok" className="gap-1.5">
+            <Boxes className="h-3.5 w-3.5" />
+            Ketersediaan Stok
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="stok" className="mt-0">
+          <StockAvailabilityCalendar />
+        </TabsContent>
+
+        <TabsContent value="jadwal" className="mt-0 space-y-4">
+        <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          {/* Toggle tampilan Mobile: Kalender vs Daftar Agenda */}
+          <div className="grid w-full grid-cols-2 rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:w-auto sm:inline-flex lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileView("kalender")}
+              className={cn(
+                "inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                mobileView === "kalender"
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Kalender
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileView("daftar")}
+              className={cn(
+                "inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                mobileView === "daftar"
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <List className="h-3.5 w-3.5" />
+              Daftar ({monthAgendas.length})
+            </button>
+          </div>
+
+          <div className="grid w-full grid-cols-3 rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:w-auto sm:inline-flex">
+            {(
+              [
+                { value: "semua", label: "Semua Status" },
+                { value: "aktif", label: "Aktif" },
+                { value: "selesai", label: "Selesai" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setStatusFilter(opt.value)}
+                className={cn(
+                  "rounded-md px-2.5 py-1.5 text-center text-xs font-medium transition-colors",
+                  statusFilter === opt.value
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid w-full grid-cols-3 rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:w-auto sm:inline-flex">
             {(
               [
                 { value: "semua", label: "Semua" },
@@ -261,9 +374,9 @@ export default function KalenderPage() {
                 type="button"
                 onClick={() => setTypeFilter(opt.value)}
                 className={cn(
-                  "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
+                  "rounded-md px-2.5 py-1.5 text-center text-xs font-medium transition-colors",
                   typeFilter === opt.value
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-primary text-primary-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -271,64 +384,166 @@ export default function KalenderPage() {
               </button>
             ))}
           </div>
-
-          <Button
-            type="button"
-            size="sm"
-            variant={showCompleted ? "secondary" : "outline"}
-            className="h-8 text-xs"
-            onClick={() => setShowCompleted((v) => !v)}
-          >
-            {showCompleted ? "Selesai: Ditampilkan" : "Tampilkan Selesai"}
-          </Button>
         </div>
-      </div>
 
       {/* Ringkasan Mini Bulan Ini */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card>
-          <CardContent className="p-3.5">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <Card size="sm" className="kt-wash-amber">
+          <CardContent>
             <p className="text-[11px] font-medium text-muted-foreground">
               Agenda Hari Ini
             </p>
-            <p className="mt-1 text-xl font-bold">{monthStats.agendaHariIni}</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-foreground">
+              {monthStats.agendaHariIni}
+            </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="p-3.5">
+        <Card size="sm" className="kt-wash-lavender">
+          <CardContent>
             <p className="text-[11px] font-medium text-muted-foreground">
               Total Bulan {format(currentMonth, "MMM yyyy", { locale: idLocale })}
             </p>
-            <p className="mt-1 text-xl font-bold">{monthStats.totalBulan}</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-foreground">
+              {monthStats.totalBulan}
+            </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="p-3.5">
-            <p className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+        <Card size="sm" className="kt-wash-sky">
+          <CardContent>
+            <p className="text-[11px] font-medium text-sky-700 dark:text-sky-400">
               Jadwal Antar / Mulai
             </p>
-            <p className="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-sky-800 dark:text-sky-400">
               {monthStats.antarBulan}
             </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="p-3.5">
-            <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+        <Card size="sm" className="kt-wash-amber">
+          <CardContent>
+            <p className="text-[11px] font-medium text-amber-800 dark:text-amber-400">
               Jadwal Jemput / Selesai
             </p>
-            <p className="mt-1 text-xl font-bold text-amber-600 dark:text-amber-400">
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-amber-800 dark:text-amber-400">
               {monthStats.jemputBulan}
             </p>
           </CardContent>
         </Card>
       </div>
 
+      {/* Mode Daftar Agenda Khusus Mobile */}
+      {mobileView === "daftar" && (
+        <Card className="lg:hidden">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between space-y-0 pb-3">
+            <div>
+              <CardTitle className="text-base capitalize">
+                Daftar Agenda {format(currentMonth, "MMMM yyyy", { locale: idLocale })}
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {monthAgendas.length} agenda bulan ini
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => setCurrentMonth((m) => subMonths(m, 1))}
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => setCurrentMonth((m) => addMonths(m, 1))}
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {monthAgendas.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Tidak ada jadwal pada bulan ini.
+              </div>
+            ) : (
+              monthAgendas.map((item) => {
+                const b = item.booking;
+                const isDone = b.status === "selesai";
+                const isAntar = item.type === "antar";
+                return (
+                  <button
+                    key={`list-${item.key}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(item.dateTime);
+                      setMobileView("kalender");
+                      setTimeout(() => {
+                        detailPanelRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "nearest",
+                        });
+                      }, 80);
+                    }}
+                    className={cn(
+                      "w-full rounded-lg border p-3 text-left transition-colors hover:bg-muted/40",
+                      isDone
+                        ? "border-l-4 border-l-emerald-500 bg-emerald-50/30"
+                        : isAntar
+                          ? "border-l-4 border-l-blue-500"
+                          : "border-l-4 border-l-amber-500"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-semibold text-foreground">
+                        {format(item.dateTime, "dd MMM", { locale: idLocale })}{" "}
+                        • {item.timeLabel} WIB
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "text-[10px]",
+                          isDone
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                            : isAntar
+                              ? "border-blue-200 bg-blue-50 text-blue-700"
+                              : "border-amber-200 bg-amber-50 text-amber-700"
+                        )}
+                      >
+                        {isDone
+                          ? `✓ Selesai (${isAntar ? "Antar" : "Jemput"})`
+                          : isAntar
+                            ? "Antar"
+                            : "Jemput"}
+                      </Badge>
+                    </div>
+                    <div className="mt-1 text-sm font-semibold">
+                      {b.nama_event || b.customer?.nama || b.kode_pemesanan}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      PIC: {b.customer?.nama ?? "-"}
+                      {b.lokasi_event ? ` • ${b.lokasi_event}` : ""}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Konten Utama: Grid Kalender + Panel Agenda Tanggal Terpilih */}
-      <div className="grid gap-5 lg:grid-cols-12">
+      <div
+        className={cn(
+          "grid gap-5 lg:grid-cols-12 items-start",
+          mobileView === "daftar" && "hidden lg:grid"
+        )}
+      >
         {/* Kalender Bulanan */}
         <Card className="lg:col-span-7 xl:col-span-8 min-w-0">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between space-y-0 pb-3">
             <div>
               <CardTitle className="text-base capitalize">
                 {format(currentMonth, "MMMM yyyy", { locale: idLocale })}
@@ -376,6 +591,22 @@ export default function KalenderPage() {
               </div>
             ) : (
               <div>
+                {/* Legenda 3 Warna di Atas Grid */}
+                <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-blue-500" />
+                    Antar (Aktif)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                    Jemput (Aktif)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                    Selesai (✓)
+                  </span>
+                </div>
+
                 {/* Header Hari */}
                 <div className="grid grid-cols-7 gap-1 mb-1">
                   {WEEKDAY_HEADERS.map((day) => (
@@ -406,21 +637,32 @@ export default function KalenderPage() {
                           if (!isCurrentMonth) {
                             setCurrentMonth(startOfMonth(day));
                           }
+                          if (
+                            typeof window !== "undefined" &&
+                            window.innerWidth < 1024
+                          ) {
+                            setTimeout(() => {
+                              detailPanelRef.current?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "nearest",
+                              });
+                            }, 60);
+                          }
                         }}
                         className={cn(
-                          "group flex min-h-[72px] sm:min-h-[96px] flex-col items-stretch rounded-md border p-1 sm:p-1.5 text-left transition-all",
+                          "group flex min-h-[48px] sm:min-h-[78px] flex-col items-stretch rounded-lg border p-1 sm:p-1.5 text-left transition-colors",
                           isCurrentMonth
-                            ? "bg-card hover:bg-muted/40"
-                            : "bg-muted/20 text-muted-foreground/60 hover:bg-muted/40",
+                            ? "bg-card border-border/80 hover:bg-muted/50"
+                            : "bg-muted/35 border-border/50 text-muted-foreground/60 hover:bg-muted/50",
                           isSelected &&
-                            "border-primary ring-1 ring-primary bg-primary/5",
-                          !isSelected && isToday && "border-blue-400"
+                            "border-amber-500/80 ring-1 ring-amber-500/50 bg-amber-100/35",
+                          !isSelected && isToday && "border-amber-400/70 bg-amber-50/40"
                         )}
                       >
                         <div className="flex items-center justify-between">
                           <span
                             className={cn(
-                              "inline-flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold",
+                              "inline-flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold tabular-nums",
                               isToday
                                 ? "bg-primary text-primary-foreground"
                                 : isSelected
@@ -431,32 +673,38 @@ export default function KalenderPage() {
                             {format(day, "d")}
                           </span>
                           {dayItems.length > 0 && (
-                            <span className="text-[10px] font-semibold text-muted-foreground sm:hidden">
+                            <span className="text-[10px] font-semibold text-muted-foreground sm:hidden tabular-nums">
                               {dayItems.length}
                             </span>
                           )}
                         </div>
 
-                        {/* Mobile: dot indicators */}
+                        {/* Mobile: dot indicators (3 warna: Biru Antar, Amber Jemput, Hijau Selesai) */}
                         {dayItems.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap gap-1 sm:hidden">
-                            {dayItems.slice(0, 4).map((it) => (
-                              <span
-                                key={it.key}
-                                className={cn(
-                                  "h-1.5 w-1.5 rounded-full",
-                                  it.type === "antar"
-                                    ? "bg-blue-500"
-                                    : "bg-amber-500"
-                                )}
-                              />
-                            ))}
+                          <div className="mt-1 flex flex-wrap gap-1 sm:hidden">
+                            {dayItems.slice(0, 4).map((it) => {
+                              const isDone = it.booking.status === "selesai";
+                              return (
+                                <span
+                                  key={it.key}
+                                  className={cn(
+                                    "h-1.5 w-1.5 rounded-full",
+                                    isDone
+                                      ? "bg-emerald-500"
+                                      : it.type === "antar"
+                                        ? "bg-blue-500"
+                                        : "bg-amber-500"
+                                  )}
+                                />
+                              );
+                            })}
                           </div>
                         )}
 
-                        {/* Desktop: event pills */}
+                        {/* Desktop: event pills (3 warna + centang untuk selesai) */}
                         <div className="mt-1 hidden sm:flex flex-col gap-0.5 overflow-hidden">
                           {dayItems.slice(0, 3).map((it) => {
+                            const isDone = it.booking.status === "selesai";
                             const title =
                               it.booking.nama_event ||
                               it.booking.customer?.nama ||
@@ -466,16 +714,18 @@ export default function KalenderPage() {
                                 key={it.key}
                                 className={cn(
                                   "truncate rounded px-1 py-0.5 text-[10px] font-medium leading-tight",
-                                  it.type === "antar"
-                                    ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
-                                    : "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300"
+                                  isDone
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                    : it.type === "antar"
+                                      ? "bg-blue-50 text-blue-800 border border-blue-200/70 dark:bg-blue-950/60 dark:text-blue-300"
+                                      : "bg-amber-50 text-amber-900 border border-amber-200/70 dark:bg-amber-950/60 dark:text-amber-300"
                                 )}
-                                title={`${it.timeLabel} ${it.type === "antar" ? "Antar" : "Jemput"} • ${title}`}
+                                title={`${it.timeLabel} ${isDone ? "Selesai • " : ""}${it.type === "antar" ? "Antar" : "Jemput"} • ${title}`}
                               >
-                                <span className="font-bold">
+                                <span className="font-mono font-bold">
+                                  {isDone ? "✓ " : ""}
                                   {it.timeLabel}
                                 </span>{" "}
-                                {it.type === "antar" ? "Antar" : "Jemput"} •{" "}
                                 {title}
                               </div>
                             );
@@ -490,25 +740,16 @@ export default function KalenderPage() {
                     );
                   })}
                 </div>
-
-                {/* Legenda */}
-                <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-blue-500" />
-                    Antar / Mulai Sewa
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" />
-                    Jemput / Selesai Sewa
-                  </span>
-                </div>
               </div>
             )}
           </CardContent>
         </Card>
 
         {/* Panel Detail Agenda Tanggal Terpilih */}
-        <Card className="lg:col-span-5 xl:col-span-4 min-w-0 flex flex-col">
+        <Card
+          ref={detailPanelRef}
+          className="lg:col-span-5 xl:col-span-4 min-w-0 flex flex-col lg:sticky lg:top-6"
+        >
           <CardHeader className="pb-3">
             <CardTitle className="text-base capitalize">
               {format(selectedDate, "EEEE, dd MMMM yyyy", { locale: idLocale })}
@@ -528,35 +769,47 @@ export default function KalenderPage() {
               selectedAgendas.map((item) => {
                 const b = item.booking;
                 const isAntar = item.type === "antar";
+                const isDone = b.status === "selesai";
                 return (
                   <div
                     key={item.key}
                     className={cn(
-                      "rounded-lg border p-3 space-y-2.5 transition-colors",
-                      isAntar
-                        ? "border-l-4 border-l-blue-500"
-                        : "border-l-4 border-l-amber-500"
+                      "rounded-xl border border-border/80 bg-card p-3.5 space-y-2.5 shadow-[0_1px_3px_rgba(31,41,55,0.03)] transition-colors",
+                      isDone
+                        ? "border-l-4 border-l-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/10"
+                        : isAntar
+                          ? "border-l-4 border-l-sky-500 bg-sky-50/15"
+                          : "border-l-4 border-l-amber-500 bg-amber-50/15"
                     )}
                   >
                     {/* Top Row: Time + Task Type + Status */}
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5">
                         <Badge
+                          variant="outline"
                           className={cn(
-                            "text-[10px] font-bold gap-1",
-                            isAntar
-                              ? "bg-blue-600 hover:bg-blue-600 text-white"
-                              : "bg-amber-600 hover:bg-amber-600 text-white"
+                            "text-[10px] font-semibold gap-1",
+                            isDone
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : isAntar
+                                ? "border-sky-200 bg-sky-50 text-sky-700"
+                                : "border-amber-200 bg-amber-50 text-amber-800"
                           )}
                         >
-                          {isAntar ? (
+                          {isDone ? (
+                            <CheckCircle2 className="h-3 w-3" />
+                          ) : isAntar ? (
                             <ArrowUpFromLine className="h-3 w-3" />
                           ) : (
                             <ArrowDownToLine className="h-3 w-3" />
                           )}
-                          {isAntar ? "ANTAR BARANG" : "JEMPUT BARANG"}
+                          {isDone
+                            ? `SELESAI (${isAntar ? "ANTAR" : "JEMPUT"})`
+                            : isAntar
+                              ? "ANTAR BARANG"
+                              : "JEMPUT BARANG"}
                         </Badge>
-                        <span className="inline-flex items-center gap-1 text-xs font-bold">
+                        <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums">
                           <Clock className="h-3.5 w-3.5 text-muted-foreground" />
                           {item.timeLabel} WIB
                         </span>
@@ -603,7 +856,7 @@ export default function KalenderPage() {
                         </span>
                       </div>
                       {b.customer?.kontak && (
-                        <div className="flex items-center gap-1.5 text-muted-foreground">
+                        <div className="flex items-center gap-2 text-muted-foreground">
                           <Phone className="h-3.5 w-3.5 shrink-0" />
                           <a
                             href={`tel:${b.customer.kontak}`}
@@ -611,6 +864,17 @@ export default function KalenderPage() {
                           >
                             {b.customer.kontak}
                           </a>
+                          {formatWhatsAppUrl(b.customer.kontak) && (
+                            <a
+                              href={formatWhatsAppUrl(b.customer.kontak)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                              title="Chat via WhatsApp"
+                            >
+                              WA
+                            </a>
+                          )}
                         </div>
                       )}
                     </div>
@@ -672,6 +936,23 @@ export default function KalenderPage() {
           </CardContent>
         </Card>
       </div>
+        </TabsContent>
+      </Tabs>
     </div>
+  );
+}
+
+export default function KalenderPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center py-20 text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          Memuat kalender...
+        </div>
+      }
+    >
+      <KalenderPageContent />
+    </Suspense>
   );
 }

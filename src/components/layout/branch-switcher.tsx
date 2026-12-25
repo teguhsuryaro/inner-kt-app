@@ -22,12 +22,12 @@ export function BranchSwitcher() {
 
   if (isLockedToBranch) {
     return (
-      <div className="flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-1.5 text-sm">
-        <Building2 className="h-4 w-4 text-muted-foreground" />
-        <span className="font-medium">
+      <div className="flex min-w-0 max-w-[220px] items-center gap-1.5 rounded-lg border border-border/80 bg-muted/50 px-2.5 py-1.5 text-xs sm:max-w-none sm:gap-2 sm:px-3 sm:text-sm">
+        <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span className="truncate font-medium">
           {selectedBranch?.nama_cabang ?? "Cabang Terkait"}
         </span>
-        <Badge variant="secondary" className="gap-1 text-xs">
+        <Badge variant="secondary" className="hidden shrink-0 gap-1 text-[11px] sm:inline-flex">
           <Lock className="h-3 w-3" />
           Terkunci
         </Badge>
@@ -36,8 +36,8 @@ export function BranchSwitcher() {
   }
 
   return (
-    <div className="flex items-center gap-2">
-      <Building2 className="hidden h-4 w-4 text-muted-foreground sm:block" />
+    <div className="flex min-w-0 items-center gap-2">
+      <Building2 className="hidden h-4 w-4 shrink-0 text-muted-foreground sm:block" />
       <Select
         value={selectedBranchId}
         items={[
@@ -48,7 +48,7 @@ export function BranchSwitcher() {
           if (value) setSelectedBranchId(value);
         }}
       >
-        <SelectTrigger className="h-9 w-[150px] sm:w-[230px]">
+        <SelectTrigger className="h-9 w-full min-w-[140px] max-w-[195px] rounded-lg bg-background/60 sm:w-[230px] sm:max-w-[250px]">
           <SelectValue placeholder="Pilih Cabang" />
         </SelectTrigger>
         <SelectContent>

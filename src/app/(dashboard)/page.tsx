@@ -4,10 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
-  Bar,
-  BarChart,
+  Area,
+  AreaChart,
   CartesianGrid,
+  Cell,
   Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -15,9 +18,12 @@ import {
 } from "recharts";
 import {
   AlertTriangle,
+  ArrowRight,
   Boxes,
   Building2,
   CalendarCheck,
+  CalendarDays,
+  CheckCircle2,
   Coins,
   Percent,
   Receipt,
@@ -140,7 +146,7 @@ interface LockedItemDash {
 }
 
 export default function DashboardPage() {
-  const { selectedBranch, selectedBranchId } = useBranch();
+  const { selectedBranch, selectedBranchId, userProfile } = useBranch();
 
   const [preset, setPreset] = useState<PeriodPreset>("semua");
   const [customStart, setCustomStart] = useState(
@@ -160,6 +166,11 @@ export default function DashboardPage() {
   const [lockedItems, setLockedItems] = useState<LockedItemDash[]>([]);
   const [pemilikList, setPemilikList] = useState<Pemilik[]>([]);
   const [kasList, setKasList] = useState<KasDash[]>([]);
+  const [attentionStats, setAttentionStats] = useState({
+    jadwalHariIni: 0,
+    menungguDp: 0,
+    bagiHasilBelumLunas: 0,
+  });
   const [loading, setLoading] = useState(true);
 
   const range = useMemo(
@@ -224,6 +235,21 @@ export default function DashboardPage() {
       .select("jumlah_unit, pemesanan!inner(cabang_id, status, tanggal_selesai)")
       .in("pemesanan.status", ["sudah_dp", "berlangsung"]);
 
+    let attActiveQuery = supabase
+      .from("pemesanan")
+      .select("tanggal_mulai, tanggal_selesai")
+      .in("status", ["sudah_dp", "berlangsung"]);
+
+    let attWaitDpQuery = supabase
+      .from("pemesanan")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "menunggu_dp");
+
+    let attUnpaidPhQuery = supabase
+      .from("pembagian_hasil")
+      .select("id", { count: "exact", head: true })
+      .neq("status_pembayaran", "lunas");
+
     if (selectedBranchId !== "all") {
       bQuery = bQuery.eq("cabang_id", selectedBranchId);
       phQuery = phQuery.eq("cabang_id", selectedBranchId);
@@ -232,6 +258,9 @@ export default function DashboardPage() {
       kasQuery = kasQuery.eq("cabang_id", selectedBranchId);
       stokQuery = stokQuery.eq("cabang_id", selectedBranchId);
       lockQuery = lockQuery.eq("pemesanan.cabang_id", selectedBranchId);
+      attActiveQuery = attActiveQuery.eq("cabang_id", selectedBranchId);
+      attWaitDpQuery = attWaitDpQuery.eq("cabang_id", selectedBranchId);
+      attUnpaidPhQuery = attUnpaidPhQuery.eq("cabang_id", selectedBranchId);
     }
 
     const [
@@ -243,6 +272,9 @@ export default function DashboardPage() {
       { data: sData },
       { data: lData },
       { data: pmData },
+      { data: attActiveData },
+      { count: attWaitDpCount },
+      { count: attUnpaidPhCount },
     ] = await Promise.all([
       bQuery,
       phQuery,
@@ -255,7 +287,36 @@ export default function DashboardPage() {
         .from("pemilik")
         .select("*")
         .order("nama_pemilik", { ascending: true }),
+      attActiveQuery,
+      attWaitDpQuery,
+      attUnpaidPhQuery,
     ]);
+
+    const todayLocal = new Date();
+    const todayStr = `${todayLocal.getFullYear()}-${String(
+      todayLocal.getMonth() + 1
+    ).padStart(2, "0")}-${String(todayLocal.getDate()).padStart(2, "0")}`;
+    let jadwalHariIni = 0;
+    for (const row of (attActiveData ?? []) as Array<{
+      tanggal_mulai: string;
+      tanggal_selesai: string;
+    }>) {
+      const m = new Date(row.tanggal_mulai);
+      const s = new Date(row.tanggal_selesai);
+      const mStr = !Number.isNaN(m.getTime())
+        ? `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, "0")}-${String(m.getDate()).padStart(2, "0")}`
+        : "";
+      const sStr = !Number.isNaN(s.getTime())
+        ? `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`
+        : "";
+      if (mStr === todayStr) jadwalHariIni += 1;
+      if (sStr === todayStr) jadwalHariIni += 1;
+    }
+    setAttentionStats({
+      jadwalHariIni,
+      menungguDp: attWaitDpCount ?? 0,
+      bagiHasilBelumLunas: attUnpaidPhCount ?? 0,
+    });
 
     if (bErr) {
       toast.error("Gagal memuat data dashboard: " + bErr.message);
@@ -365,19 +426,81 @@ export default function DashboardPage() {
     };
   }, [pembagianList, expenses, kasList]);
 
-  const chartData = useMemo(
-    () => [
-      {
-        name: "Ringkasan Periode",
-        Pendapatan: financeKpi.totalPendapatan,
-        Pengeluaran: financeKpi.totalPengeluaran,
-        "Dana Gaji": financeKpi.totalGaji,
-        "Dividen Pemilik": financeKpi.totalDividen,
-        "Kas Bisnis": financeKpi.totalKas,
-      },
-    ],
-    [financeKpi]
-  );
+  const trendChartData = useMemo(() => {
+    const byMonth = range.isAllTime || preset === "3_bulan" || preset === "tahun_ini";
+    const bucketMap = new Map<
+      string,
+      { key: string; label: string; Pendapatan: number; Pengeluaran: number }
+    >();
+
+    const MONTH_SHORT = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "Mei",
+      "Jun",
+      "Jul",
+      "Agu",
+      "Sep",
+      "Okt",
+      "Nov",
+      "Des",
+    ];
+
+    const getBucket = (rawDate: string | null | undefined) => {
+      if (!rawDate) return null;
+      const d = new Date(rawDate);
+      if (Number.isNaN(d.getTime())) return null;
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const day = d.getDate();
+      if (byMonth) {
+        const key = `${y}-${String(m + 1).padStart(2, "0")}`;
+        return { key, label: `${MONTH_SHORT[m]} ${y}` };
+      }
+      const key = `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      return { key, label: `${day} ${MONTH_SHORT[m]}` };
+    };
+
+    const ensure = (b: { key: string; label: string }) => {
+      const existing = bucketMap.get(b.key);
+      if (existing) return existing;
+      const next = { key: b.key, label: b.label, Pendapatan: 0, Pengeluaran: 0 };
+      bucketMap.set(b.key, next);
+      return next;
+    };
+
+    for (const p of pembagianList) {
+      const b = getBucket(p.tanggal_transaksi || p.created_at);
+      if (!b) continue;
+      ensure(b).Pendapatan += Number(p.pendapatan_kotor || 0);
+    }
+    for (const h of hangusList) {
+      const b = getBucket(h.tanggal_bayar);
+      if (!b) continue;
+      ensure(b).Pendapatan += Number(h.nominal || 0);
+    }
+    for (const e of expenses) {
+      const b = getBucket(e.tanggal);
+      if (!b) continue;
+      ensure(b).Pengeluaran += Number(e.nominal || 0);
+    }
+
+    return Array.from(bucketMap.values()).sort((a, b) =>
+      a.key.localeCompare(b.key)
+    );
+  }, [pembagianList, hangusList, expenses, range.isAllTime, preset]);
+
+  const allocationDonutData = useMemo(() => {
+    const items = [
+      { name: "Dana Gaji", value: financeKpi.totalGaji, color: "#3b82f6" },
+      { name: "Dividen Pemilik", value: financeKpi.totalDividen, color: "#10b981" },
+      { name: "Kas Bisnis", value: financeKpi.totalKas, color: "#f59e0b" },
+    ];
+    const total = items.reduce((s, x) => s + x.value, 0);
+    return { items, total };
+  }, [financeKpi]);
 
   // Bagian 2: Ringkasan Operasional
   const opsSummary = useMemo(() => {
@@ -460,21 +583,34 @@ export default function DashboardPage() {
       ? "Semua Cabang"
       : selectedBranch?.nama_cabang ?? "Cabang Terpilih";
 
+  const greetingName = userProfile?.nama_lengkap?.split(" ")[0] || "Tim";
+  const todayLabel = new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+
   return (
-    <div className="space-y-6">
-      {/* Header & Filter Periode */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            Dashboard Eksekutif Inner KT
+    <div className="space-y-4 sm:space-y-5">
+      {/* Header dengan Sentuhan Tipografi Hangat & Filter Periode */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <span>Halo, {greetingName}</span>
+            <span aria-hidden="true">•</span>
+            <span className="capitalize">{todayLabel}</span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
+            Ringkasan Kanal Tiga
           </h1>
-          <p className="text-sm text-muted-foreground">
-            Ringkasan keuangan, operasional sewa, dan aset &mdash;{" "}
-            <span className="font-medium text-foreground">{branchLabel}</span>
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            Gambaran keuangan, operasional sewa, dan aset &mdash;{" "}
+            <span className="font-semibold text-foreground">{branchLabel}</span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
           <Select
             value={preset}
             items={[
@@ -486,7 +622,7 @@ export default function DashboardPage() {
             ]}
             onValueChange={(v) => v && setPreset(v as PeriodPreset)}
           >
-            <SelectTrigger className="w-[220px]">
+            <SelectTrigger className="w-full sm:w-[220px] bg-card">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -499,153 +635,384 @@ export default function DashboardPage() {
           </Select>
 
           {preset === "custom" && (
-            <>
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:flex">
               <Input
                 type="date"
-                className="w-auto"
+                className="w-full sm:w-auto bg-card"
                 value={customStart}
                 onChange={(e) => setCustomStart(e.target.value)}
               />
               <span className="text-xs text-muted-foreground">s/d</span>
               <Input
                 type="date"
-                className="w-auto"
+                className="w-full sm:w-auto bg-card"
                 value={customEnd}
                 onChange={(e) => setCustomEnd(e.target.value)}
               />
-            </>
+            </div>
           )}
         </div>
       </div>
 
-      {/* Bagian 1: Ringkasan Keuangan (KPI Cards) */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
+      {/* Blok Perlu Perhatian Hari Ini */}
+      {!loading &&
+        (attentionStats.jadwalHariIni > 0 ||
+        attentionStats.menungguDp > 0 ||
+        attentionStats.bagiHasilBelumLunas > 0 ? (
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <Link
+              href="/kalender"
+              className="kt-card-hover group flex items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-700">
+                  <CalendarDays className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    Jadwal Hari Ini
+                  </div>
+                  <div className="text-sm sm:text-base font-bold tabular-nums text-foreground">
+                    {attentionStats.jadwalHariIni} agenda
+                  </div>
+                </div>
+              </div>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+            </Link>
+
+            <Link
+              href="/pembayaran"
+              className="kt-card-hover group flex items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-800">
+                  <CalendarCheck className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    Pesanan Menunggu DP
+                  </div>
+                  <div className="text-sm sm:text-base font-bold tabular-nums text-foreground">
+                    {attentionStats.menungguDp} pesanan
+                  </div>
+                </div>
+              </div>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+            </Link>
+
+            <Link
+              href="/pembagian-hasil"
+              className="kt-card-hover group flex items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-700">
+                  <Coins className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    Bagi Hasil Belum Lunas
+                  </div>
+                  <div className="text-sm sm:text-base font-bold tabular-nums text-foreground">
+                    {attentionStats.bagiHasilBelumLunas} transaksi
+                  </div>
+                </div>
+              </div>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+            </Link>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200/70 bg-emerald-50/40 px-3.5 py-2 text-xs font-medium text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              Semua operasional hari ini aman dan terkendali (tidak ada jadwal
+              mendesak, antrean DP, maupun bagi hasil tertunda).
+            </span>
+          </div>
+        ))}
+
+      {/* Bagian 1: Ringkasan Keuangan (KPI Cards Kompak & Nyaman di Mata) */}
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5">
+        <Card size="sm" className="kt-card-hover kt-wash-mint">
+          <CardHeader className="flex flex-row items-center justify-between pb-1">
+            <CardTitle className="text-[11px] font-medium text-muted-foreground">
               Total Pendapatan
             </CardTitle>
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700">
+              <TrendingUp className="h-3.5 w-3.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold">
+            <div className="text-base sm:text-lg xl:text-xl font-bold tracking-tight tabular-nums break-words">
               {formatRupiah(financeKpi.totalPendapatan)}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Termasuk DP hangus {formatRupiah(financeKpi.pendapatanHangus)}
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              DP hangus {formatRupiah(financeKpi.pendapatanHangus)}
             </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
+        <Card size="sm" className="kt-card-hover kt-wash-rose">
+          <CardHeader className="flex flex-row items-center justify-between pb-1">
+            <CardTitle className="text-[11px] font-medium text-muted-foreground">
               Total Pengeluaran
             </CardTitle>
-            <Receipt className="h-4 w-4 text-destructive" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700">
+              <Receipt className="h-3.5 w-3.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-destructive">
+            <div className="text-base sm:text-lg xl:text-xl font-bold tracking-tight tabular-nums break-words text-rose-700">
               {formatRupiah(financeKpi.totalPengeluaran)}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Bensin, parkir &amp; operasional
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Bensin, parkir &amp; ops
             </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
+        <Card size="sm" className="kt-card-hover kt-wash-sky">
+          <CardHeader className="flex flex-row items-center justify-between pb-1">
+            <CardTitle className="text-[11px] font-medium text-muted-foreground">
               Dana Gaji
             </CardTitle>
-            <Users className="h-4 w-4 text-blue-600" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/10 text-sky-700">
+              <Users className="h-3.5 w-3.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-blue-600">
+            <div className="text-base sm:text-lg xl:text-xl font-bold tracking-tight tabular-nums break-words text-sky-800">
               {formatRupiah(financeKpi.totalGaji)}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Pool gaji karyawan cabang
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Pool gaji karyawan
             </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
+        <Card size="sm" className="kt-card-hover kt-wash-lavender">
+          <CardHeader className="flex flex-row items-center justify-between pb-1">
+            <CardTitle className="text-[11px] font-medium text-muted-foreground">
               Dividen Pemilik
             </CardTitle>
-            <Percent className="h-4 w-4 text-emerald-600" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-500/10 text-violet-700">
+              <Percent className="h-3.5 w-3.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-emerald-600">
+            <div className="text-base sm:text-lg xl:text-xl font-bold tracking-tight tabular-nums break-words text-emerald-700">
               {formatRupiah(financeKpi.totalDividen)}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Berdasarkan kepemilikan produk
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Porsi pemilik produk
             </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
+        <Card size="sm" className="kt-card-hover kt-wash-amber col-span-2 lg:col-span-1">
+          <CardHeader className="flex flex-row items-center justify-between pb-1">
+            <CardTitle className="text-[11px] font-medium text-muted-foreground">
               Kas Bisnis
             </CardTitle>
-            <Wallet className="h-4 w-4 text-amber-600" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-800">
+              <Wallet className="h-3.5 w-3.5" />
+            </div>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-amber-600">
+            <div className="text-base sm:text-lg xl:text-xl font-bold tracking-tight tabular-nums break-words text-amber-800">
               {formatRupiah(financeKpi.totalKas)}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Cadangan kas perusahaan
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Cadangan kas bisnis
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Grafik Perbandingan Keuangan (Recharts) */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">
-            Perbandingan Pendapatan, Pengeluaran &amp; Alokasi Hasil
-          </CardTitle>
-          <CardDescription>
-            {range.isAllTime
-              ? `Semua Waktu — Sejak Pendapatan Pertama (${branchLabel})`
-              : `Periode ${range.startDate} s/d ${range.endDate} (${branchLabel})`}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="h-[280px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                <YAxis
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => `Rp${Math.round(v / 1000)}rb`}
-                />
-                <Tooltip
-                  formatter={(value: number) => formatRupiah(value)}
-                />
-                <Legend />
-                <Bar dataKey="Pendapatan" fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Pengeluaran" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Dana Gaji" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                <Bar
-                  dataKey="Dividen Pemilik"
-                  fill="#059669"
-                  radius={[4, 4, 0, 0]}
-                />
-                <Bar dataKey="Kas Bisnis" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Grafik Perbandingan Keuangan: Tren AreaChart + Donut Komposisi Alokasi */}
+      <div className="grid gap-3.5 lg:grid-cols-12">
+        <Card className="lg:col-span-8">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-sm sm:text-base">
+              Tren Pendapatan vs Pengeluaran
+            </CardTitle>
+            <CardDescription className="text-xs">
+              {range.isAllTime
+                ? `Arus keuangan sepanjang waktu (${branchLabel})`
+                : `Periode ${range.startDate} s/d ${range.endDate} (${branchLabel})`}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {trendChartData.length === 0 ? (
+              <div className="flex h-[220px] items-center justify-center rounded-xl border border-dashed text-xs text-muted-foreground">
+                Belum ada data transaksi pada periode terpilih.
+              </div>
+            ) : (
+              <div className="h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart
+                    data={trendChartData}
+                    margin={{ top: 8, right: 10, left: 0, bottom: 0 }}
+                  >
+                    <defs>
+                      <linearGradient id="ktGradPendapatan" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#059669" stopOpacity={0.16} />
+                        <stop offset="95%" stopColor="#059669" stopOpacity={0.01} />
+                      </linearGradient>
+                      <linearGradient id="ktGradPengeluaran" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#e11d48" stopOpacity={0.14} />
+                        <stop offset="95%" stopColor="#e11d48" stopOpacity={0.01} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="#dde3ec"
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 11, fill: "#64748b" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11, fill: "#64748b" }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v) =>
+                        v >= 1000000
+                          ? `Rp${(v / 1000000).toFixed(1)}jt`
+                          : `Rp${Math.round(v / 1000)}rb`
+                      }
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: "10px",
+                        border: "1px solid #dde3ec",
+                        boxShadow: "0 8px 20px -6px rgba(31,41,55,0.12)",
+                        fontSize: "12px",
+                      }}
+                      formatter={(value: number) => formatRupiah(value)}
+                    />
+                    <Legend
+                      iconType="circle"
+                      wrapperStyle={{ fontSize: "11px", paddingTop: "6px" }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="Pendapatan"
+                      stroke="#059669"
+                      strokeWidth={2}
+                      fill="url(#ktGradPendapatan)"
+                      dot={{ r: 3, fill: "#059669", strokeWidth: 0 }}
+                      activeDot={{ r: 4.5 }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="Pengeluaran"
+                      stroke="#e11d48"
+                      strokeWidth={1.75}
+                      strokeDasharray="5 4"
+                      fill="url(#ktGradPengeluaran)"
+                      dot={{ r: 2.5, fill: "#e11d48", strokeWidth: 0 }}
+                      activeDot={{ r: 4.5 }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-4 flex flex-col">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-sm sm:text-base">Komposisi Alokasi Hasil</CardTitle>
+            <CardDescription className="text-xs">
+              Proporsi Dana Gaji, Dividen, &amp; Kas
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-1 flex-col justify-between gap-2.5">
+            {allocationDonutData.total === 0 ? (
+              <div className="flex h-[170px] items-center justify-center rounded-xl border border-dashed text-xs text-muted-foreground">
+                Belum ada alokasi hasil pada periode ini.
+              </div>
+            ) : (
+              <>
+                <div className="relative h-[160px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={allocationDonutData.items}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={48}
+                        outerRadius={70}
+                        paddingAngle={3}
+                        strokeWidth={0}
+                      >
+                        {allocationDonutData.items.map((entry) => (
+                          <Cell key={entry.name} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: "10px",
+                          border: "1px solid #dde3ec",
+                          boxShadow: "0 8px 20px -6px rgba(31,41,55,0.12)",
+                          fontSize: "12px",
+                        }}
+                        formatter={(value: number) => formatRupiah(value)}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="text-[9.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Total Alokasi
+                    </span>
+                    <span className="text-xs font-bold tabular-nums text-foreground">
+                      {formatRupiah(allocationDonutData.total)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  {allocationDonutData.items.map((item) => {
+                    const pct =
+                      allocationDonutData.total > 0
+                        ? Math.round((item.value / allocationDonutData.total) * 100)
+                        : 0;
+                    return (
+                      <div
+                        key={item.name}
+                        className="flex items-center justify-between rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          <span className="font-medium text-foreground">
+                            {item.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <span className="text-[11px] text-muted-foreground">
+                            {pct}%
+                          </span>
+                          <span className="font-semibold">
+                            {formatRupiah(item.value)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Penyebaran Aliran Uang & Kewajiban Bagi Hasil */}
       <Card>
@@ -757,10 +1124,54 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="min-w-0 rounded-md border">
+            <div className="min-w-0 rounded-lg border bg-card">
               <div className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">
                 Kewajiban Gaji per Karyawan
               </div>
+              {/* Mobile Card View */}
+              <div className="space-y-2 p-2.5 md:hidden">
+                {distributionSummary.karyawan.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-muted-foreground">
+                    Belum ada data pembagian gaji pada periode ini.
+                  </p>
+                ) : (
+                  distributionSummary.karyawan.map((k) => (
+                    <div
+                      key={`dk-${k.id}`}
+                      className="rounded-md border bg-muted/20 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold break-words">{k.nama}</div>
+                          {(k.jabatan || (k.hasDuplicateName && k.cabang)) && (
+                            <div className="text-[11px] text-muted-foreground">
+                              {[k.jabatan, k.hasDuplicateName ? k.cabang : ""]
+                                .filter(Boolean)
+                                .join(" • ")}
+                            </div>
+                          )}
+                        </div>
+                        {k.sisa > 0 ? (
+                          <span className="shrink-0 font-bold text-amber-600 tabular-nums">
+                            {formatRupiah(k.sisa)}
+                          </span>
+                        ) : (
+                          <Badge variant="secondary" className="shrink-0 text-[10px]">
+                            Lunas
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+                        <span>Hak: {formatRupiah(k.total)}</span>
+                        <span className="text-emerald-600">
+                          Dibayar: {formatRupiah(k.dibayar)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -818,12 +1229,48 @@ export default function DashboardPage() {
                   )}
                 </TableBody>
               </Table>
+              </div>
             </div>
 
-            <div className="min-w-0 rounded-md border">
+            <div className="min-w-0 rounded-lg border bg-card">
               <div className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">
                 Kewajiban Dividen per Pemilik
               </div>
+              {/* Mobile Card View */}
+              <div className="space-y-2 p-2.5 md:hidden">
+                {distributionSummary.pemilik.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-muted-foreground">
+                    Belum ada data pembagian dividen pada periode ini.
+                  </p>
+                ) : (
+                  distributionSummary.pemilik.map((pm) => (
+                    <div
+                      key={`dp-${pm.id}`}
+                      className="rounded-md border bg-muted/20 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold break-words">{pm.nama}</span>
+                        {pm.sisa > 0 ? (
+                          <span className="shrink-0 font-bold text-amber-600 tabular-nums">
+                            {formatRupiah(pm.sisa)}
+                          </span>
+                        ) : (
+                          <Badge variant="secondary" className="shrink-0 text-[10px]">
+                            Lunas
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+                        <span>Hak: {formatRupiah(pm.total)}</span>
+                        <span className="text-emerald-600">
+                          Dibayar: {formatRupiah(pm.dibayar)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -871,13 +1318,74 @@ export default function DashboardPage() {
                   )}
                 </TableBody>
               </Table>
+              </div>
             </div>
           </div>
 
-          <div className="rounded-md border">
+          <div className="rounded-lg border bg-card">
             <div className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">
               Total Hak per Orang / Akun (Gaji + Bensin + Dividen)
             </div>
+            {/* Mobile Card View */}
+            <div className="space-y-2 p-2.5 md:hidden">
+              {distributionSummary.perAkun.length === 0 ? (
+                <p className="py-3 text-center text-xs text-muted-foreground">
+                  Belum ada data pembagian hasil pada periode ini.
+                </p>
+              ) : (
+                distributionSummary.perAkun.map((ak) => (
+                  <div
+                    key={`da-${ak.key}`}
+                    className="rounded-md border bg-muted/20 p-2.5 text-xs space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold break-words">{ak.nama}</div>
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {ak.peranList.map((pr) => (
+                            <Badge key={pr} variant="outline" className="text-[10px]">
+                              {pr}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                      {ak.sisa > 0 ? (
+                        <span className="shrink-0 font-bold text-amber-600 tabular-nums">
+                          {formatRupiah(ak.sisa)}
+                        </span>
+                      ) : (
+                        <Badge variant="secondary" className="shrink-0 text-[10px]">
+                          Lunas
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 rounded-lg bg-background/80 p-2 text-[11px] tabular-nums sm:grid-cols-3">
+                      <div className="flex items-center justify-between sm:block">
+                        <div className="text-[10.5px] text-muted-foreground">Gaji</div>
+                        <div className="font-medium">{formatRupiah(ak.gajiTotal)}</div>
+                      </div>
+                      <div className="flex items-center justify-between sm:block">
+                        <div className="text-[10.5px] text-muted-foreground">Bensin</div>
+                        <div className="font-medium text-amber-700">
+                          {ak.bensinTotal > 0 ? formatRupiah(ak.bensinTotal) : "-"}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between sm:block">
+                        <div className="text-[10.5px] text-muted-foreground">Dividen</div>
+                        <div className="font-medium">{formatRupiah(ak.dividenTotal)}</div>
+                      </div>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+                      <span>Total Hak</span>
+                      <span className="font-semibold text-foreground">
+                        {formatRupiah(ak.totalHak)}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -947,54 +1455,55 @@ export default function DashboardPage() {
                 )}
               </TableBody>
             </Table>
+            </div>
           </div>
         </CardContent>
       </Card>
 
       {/* Bagian 2: Ringkasan Operasional */}
-      <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-6">
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Total Pemesanan</p>
-            <p className="text-2xl font-bold">{opsSummary.total}</p>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Total Pemesanan</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums">{opsSummary.total}</p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Menunggu DP</p>
-            <p className="text-2xl font-bold text-amber-600">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Menunggu DP</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-amber-700">
               {opsSummary.menunggu_dp}
             </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Sudah DP</p>
-            <p className="text-2xl font-bold text-blue-600">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Sudah DP</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-sky-700">
               {opsSummary.sudah_dp}
             </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Gagal (Kalah DP)</p>
-            <p className="text-2xl font-bold text-destructive">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Gagal (Kalah DP)</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-rose-700">
               {opsSummary.gagal}
             </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Berlangsung</p>
-            <p className="text-2xl font-bold text-purple-600">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Berlangsung</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-violet-700">
               {opsSummary.berlangsung}
             </p>
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="pt-4">
-            <p className="text-xs text-muted-foreground">Selesai</p>
-            <p className="text-2xl font-bold text-emerald-600">
+        <Card size="sm">
+          <CardContent className="pt-1">
+            <p className="text-[11px] text-muted-foreground">Selesai</p>
+            <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-700">
               {opsSummary.selesai}
             </p>
           </CardContent>
@@ -1051,7 +1560,7 @@ export default function DashboardPage() {
 
       {/* Pemesanan Aktif & Butuh Perhatian */}
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <CalendarCheck className="h-4 w-4" />
@@ -1064,6 +1573,7 @@ export default function DashboardPage() {
           <Button
             variant="outline"
             size="sm"
+            className="w-full sm:w-auto"
             render={<Link href="/pemesanan" />}
             nativeButton={false}
           >
@@ -1071,7 +1581,53 @@ export default function DashboardPage() {
           </Button>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          {/* Mobile Card View — Pemesanan Aktif */}
+          <div className="space-y-2.5 md:hidden">
+            {loading ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                Memuat data...
+              </p>
+            ) : attentionBookings.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                Tidak ada pemesanan yang membutuhkan perhatian saat ini.
+              </p>
+            ) : (
+              attentionBookings.map((b) => (
+                <div
+                  key={`mb-${b.id}`}
+                  className="rounded-lg border bg-muted/20 p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold break-words">
+                        {b.customer?.nama ?? "-"}
+                      </div>
+                      <div className="font-mono text-[11px] text-muted-foreground">
+                        {b.kode_pemesanan}
+                      </div>
+                    </div>
+                    <Badge
+                      variant={
+                        b.status === "menunggu_dp" ? "secondary" : "default"
+                      }
+                      className="shrink-0 gap-1 text-[10px]"
+                    >
+                      {b.status === "menunggu_dp" && (
+                        <AlertTriangle className="h-3 w-3" />
+                      )}
+                      {STATUS_PEMESANAN_LABEL[b.status] ?? b.status}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t pt-1.5 text-[11px] text-muted-foreground">
+                    <span>{b.cabang?.nama_cabang ?? "-"}</span>
+                    <span>{formatTanggalLengkap(b.tanggal_mulai)}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1183,7 +1739,7 @@ export default function DashboardPage() {
         </Card>
 
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-center justify-between">
+          <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Coins className="h-4 w-4" />
@@ -1196,6 +1752,7 @@ export default function DashboardPage() {
             <Button
               variant="outline"
               size="sm"
+              className="w-full sm:w-auto"
               render={<Link href="/laporan" />}
               nativeButton={false}
             >

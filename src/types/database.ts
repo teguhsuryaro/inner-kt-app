@@ -83,6 +83,7 @@ export interface Produk {
   kode_produk: string;
   nama_produk: string;
   kategori: string | null;
+  harga_asli_per_hari?: number | null;
   harga_normal_per_hari: number;
   harga_khusus_per_hari: number;
   harga_unsoed_normal_per_hari: number;
@@ -176,6 +177,7 @@ export interface PemesananItem {
   pemesanan_id: string;
   produk_id: string;
   jumlah_unit: number;
+  harga_asli_per_hari?: number | null;
   harga_satuan_dipakai: number;
   is_harga_khusus: boolean;
   diskon_item?: number;
@@ -267,10 +269,55 @@ export interface MutasiKas {
   id: string;
   cabang_id: string;
   pembagian_hasil_id: string | null;
+  pengeluaran_id: string | null;
   jenis: JenisMutasiKas;
   nominal: number;
   tanggal: string;
   keterangan: string | null;
   created_by: string | null;
   created_at: string;
+}
+
+export interface ActivityLog {
+  id: string;
+  created_at: string;
+  actor_id: string | null;
+  actor_name: string;
+  actor_role: string;
+  cabang_id: string | null;
+  module: string;
+  action: string;
+  entity_id: string | null;
+  entity_label: string;
+  summary: string;
+  reason: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+}
+
+export type KontenPlatform =
+  | "ig_reels"
+  | "tiktok"
+  | "ig_feed_story"
+  | "youtube_shorts"
+  | "lainnya";
+
+export type KontenStatus =
+  | "ide"
+  | "proses"
+  | "siap_upload"
+  | "sudah_upload";
+
+export interface KontenTodo {
+  id: string;
+  judul: string;
+  platform: KontenPlatform;
+  status: KontenStatus;
+  target_tanggal: string | null;
+  catatan: string | null;
+  link_referensi: string | null;
+  created_by: string | null;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
 }

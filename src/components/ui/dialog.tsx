@@ -7,8 +7,30 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+const DialogDismissalContext = React.createContext<
+  ((prevent: boolean) => void) | null
+>(null)
+
+function Dialog({
+  preventOutsideClose = false,
+  disablePointerDismissal,
+  ...props
+}: DialogPrimitive.Root.Props & {
+  preventOutsideClose?: boolean
+}) {
+  const [contentPreventClose, setContentPreventClose] = React.useState(false)
+  const effectiveDisablePointerDismissal =
+    disablePointerDismissal ?? (preventOutsideClose || contentPreventClose)
+
+  return (
+    <DialogDismissalContext.Provider value={setContentPreventClose}>
+      <DialogPrimitive.Root
+        data-slot="dialog"
+        disablePointerDismissal={effectiveDisablePointerDismissal}
+        {...props}
+      />
+    </DialogDismissalContext.Provider>
+  )
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -31,7 +53,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-slate-900/30 duration-150 supports-backdrop-filter:backdrop-blur-[2px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -41,19 +63,31 @@ function DialogOverlay({
 
 function DialogContent({
   className,
+  overlayClassName,
   children,
   showCloseButton = true,
+  preventOutsideClose = false,
   ...props
 }: DialogPrimitive.Popup.Props & {
+  overlayClassName?: string
   showCloseButton?: boolean
+  preventOutsideClose?: boolean
 }) {
+  const setParentPreventClose = React.useContext(DialogDismissalContext)
+
+  React.useEffect(() => {
+    if (!setParentPreventClose) return
+    setParentPreventClose(preventOutsideClose)
+    return () => setParentPreventClose(false)
+  }, [preventOutsideClose, setParentPreventClose])
+
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid max-h-[90vh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none *:min-w-0 sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-[calc(100vw-1.5rem)] max-w-[calc(100%-1.5rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-4 overflow-x-hidden overflow-y-auto rounded-2xl border border-border/80 bg-popover p-5 sm:p-6 text-sm text-popover-foreground shadow-xl duration-150 outline-none *:min-w-0 sm:w-full sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
@@ -102,7 +136,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "mt-2 -mx-5 -mb-5 sm:-mx-6 sm:-mb-6 flex flex-col-reverse gap-2 rounded-b-2xl border-t border-border/70 bg-muted/35 px-5 py-3.5 sm:px-6 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -122,7 +156,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "font-heading text-base leading-none font-medium",
+        "font-heading text-base leading-snug font-semibold tracking-tight",
         className
       )}
       {...props}

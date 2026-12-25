@@ -6,7 +6,12 @@ import { Loader2 } from "lucide-react";
 import { useBranch } from "@/contexts/branch-context";
 import { USER_ROLES } from "@/lib/constants";
 
-const KARYAWAN_ALLOWED_EXACT = ["/kalender", "/pembagian-hasil", "/stok"];
+const KARYAWAN_ALLOWED_EXACT = [
+  "/kalender",
+  "/konten",
+  "/pembagian-hasil",
+  "/stok",
+];
 
 function isAllowedForKaryawan(pathname: string): boolean {
   return KARYAWAN_ALLOWED_EXACT.includes(pathname);

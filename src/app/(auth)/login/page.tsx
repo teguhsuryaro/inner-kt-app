@@ -57,10 +57,28 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4 py-12">
-      <div className="w-full max-w-md space-y-6">
-        <div className="flex flex-col items-center space-y-2 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border bg-white p-1.5 shadow-sm">
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-12">
+      {/* Dekorasi geometris & ambient redup di latar (nyaman di mata) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 -left-24 h-72 w-72 rounded-full bg-amber-300/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-24 -bottom-24 h-80 w-80 rounded-full bg-slate-300/25 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/4 right-[12%] hidden h-14 w-14 rotate-12 rounded-2xl border border-amber-300/40 bg-amber-100/35 md:block"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-1/4 left-[12%] hidden h-10 w-10 rounded-full border border-slate-300/60 bg-slate-200/40 md:block"
+      />
+
+      <div className="relative z-10 w-full max-w-[420px] space-y-7">
+        <div className="flex flex-col items-center space-y-2.5 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-200/80 bg-white p-2 shadow-[0_6px_20px_-6px_rgba(248,152,28,0.28)]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/logo.svg"
@@ -68,36 +86,46 @@ export default function LoginPage() {
               className="h-full w-full object-contain"
             />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">{APP_NAME}</h1>
-          <p className="text-sm text-muted-foreground">{APP_SUBTITLE}</p>
+          <div className="space-y-0.5">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+              {APP_NAME}
+            </h1>
+            <p className="text-xs font-medium tracking-wide text-muted-foreground">
+              {APP_SUBTITLE}
+            </p>
+          </div>
         </div>
 
-        <Card>
-          <CardHeader className="space-y-1">
-            <CardTitle className="text-xl">Masuk ke Sistem</CardTitle>
-            <CardDescription>
-              Gunakan akun internal Kanal Tiga Anda untuk melanjutkan.
+        <Card className="rounded-3xl border-border/70 bg-card/95 p-2 shadow-[0_16px_44px_-16px_rgba(31,41,55,0.12),0_2px_6px_rgba(31,41,55,0.03)] backdrop-blur-sm">
+          <CardHeader className="space-y-1.5 text-center pb-2">
+            <CardTitle className="text-xl font-bold tracking-tight">
+              Selamat Datang Kembali
+            </CardTitle>
+            <CardDescription className="text-xs sm:text-sm">
+              Masuk dengan akun internal Kanal Tiga untuk melanjutkan.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="pt-2">
             <form onSubmit={handleSubmit} className="space-y-4">
               {error && (
-                <Alert variant="destructive">
+                <Alert variant="destructive" className="rounded-xl">
                   <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
 
-              <div className="space-y-2">
-                <Label htmlFor="email">Email</Label>
+              <div className="space-y-1.5">
+                <Label htmlFor="email" className="text-xs font-medium text-foreground/85">
+                  Email
+                </Label>
                 <div className="relative">
-                  <Mail className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     id="email"
                     type="email"
                     placeholder="nama@kanaltiga.id"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="pl-9"
+                    className="h-10 pl-9.5"
                     required
                     autoComplete="email"
                     disabled={isLoading}
@@ -105,17 +133,19 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="password">Kata Sandi</Label>
+              <div className="space-y-1.5">
+                <Label htmlFor="password" className="text-xs font-medium text-foreground/85">
+                  Kata Sandi
+                </Label>
                 <div className="relative">
-                  <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     id="password"
                     type="password"
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="pl-9"
+                    className="h-10 pl-9.5"
                     required
                     autoComplete="current-password"
                     disabled={isLoading}
@@ -123,21 +153,25 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <Button type="submit" className="w-full" disabled={isLoading}>
+              <Button
+                type="submit"
+                className="mt-1 h-10 w-full rounded-xl bg-[#EA8409] text-sm font-semibold text-white shadow-[0_6px_16px_-4px_rgba(234,132,9,0.45)] hover:bg-[#D97706]"
+                disabled={isLoading}
+              >
                 {isLoading ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     Memproses...
                   </>
                 ) : (
-                  "Masuk"
+                  "Masuk ke Sistem"
                 )}
               </Button>
             </form>
           </CardContent>
         </Card>
 
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-xs text-muted-foreground/85">
           &copy; {new Date().getFullYear()} {APP_NAME} &mdash; {APP_SUBTITLE}
         </p>
       </div>

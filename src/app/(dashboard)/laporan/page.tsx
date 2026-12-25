@@ -560,7 +560,7 @@ export default function LaporanPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
+          <h1 className="flex items-center gap-2 text-xl sm:text-2xl font-bold tracking-tight">
             <FileBarChart className="h-6 w-6" />
             Laporan Keuangan &amp; Operasional
           </h1>
@@ -575,6 +575,7 @@ export default function LaporanPage() {
         <div className="no-print flex flex-wrap items-end gap-2">
           <Button
             variant={allTime ? "default" : "outline"}
+            className="w-full sm:w-auto"
             onClick={() => setAllTime((prev) => !prev)}
           >
             {allTime ? "Semua Waktu: Aktif" : "Tampilkan Semua Waktu"}
@@ -599,19 +600,26 @@ export default function LaporanPage() {
               </div>
             </>
           )}
-          <Button variant="outline" onClick={handleExportCsv}>
-            <Download className="mr-1.5 h-4 w-4" />
-            Ekspor CSV
-          </Button>
-          <Button onClick={() => window.print()}>
-            <Printer className="mr-1.5 h-4 w-4" />
-            Cetak / Save PDF
-          </Button>
+          <div className="flex w-full gap-2 sm:w-auto">
+            <Button variant="outline" className="flex-1 sm:flex-none" onClick={handleExportCsv}>
+              <Download className="mr-1.5 h-4 w-4" />
+              Ekspor CSV
+            </Button>
+            <Button className="flex-1 sm:flex-none" onClick={() => window.print()}>
+              <Printer className="mr-1.5 h-4 w-4" />
+              Cetak / Save PDF
+            </Button>
+          </div>
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="no-print flex flex-wrap">
+      <div className="rounded-lg border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground md:hidden">
+        Tips tampilan HP: Geser tab atau tabel laporan ke samping (← →) untuk
+        melihat seluruh kolom angka secara utuh.
+      </div>
+
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0 max-w-full">
+        <TabsList className="no-print">
           <TabsTrigger value="pendapatan">1. Pendapatan</TabsTrigger>
           <TabsTrigger value="pengeluaran">2. Pengeluaran</TabsTrigger>
           <TabsTrigger value="pembagian">3. Pembagian Hasil</TabsTrigger>
@@ -621,28 +629,34 @@ export default function LaporanPage() {
 
         {/* TAB 1: LAPORAN PENDAPATAN */}
         <TabsContent value="pendapatan" className="mt-4 space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Total Pendapatan</CardTitle>
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 sm:grid-cols-3">
+            <Card size="sm" className="kt-wash-mint col-span-2 sm:col-span-1">
+              <CardHeader className="pb-1">
+                <CardTitle className="text-[11px] font-medium text-muted-foreground">
+                  Total Pendapatan
+                </CardTitle>
               </CardHeader>
-              <CardContent className="text-2xl font-bold text-emerald-600">
+              <CardContent className="text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
                 {formatRupiah(pendapatanStats.total)}
               </CardContent>
             </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Sewa Selesai</CardTitle>
+            <Card size="sm" className="kt-wash-sky">
+              <CardHeader className="pb-1">
+                <CardTitle className="text-[11px] font-medium text-muted-foreground">
+                  Sewa Selesai
+                </CardTitle>
               </CardHeader>
-              <CardContent className="text-2xl font-bold">
+              <CardContent className="text-base sm:text-xl font-bold tabular-nums">
                 {formatRupiah(pendapatanStats.sewaSelesai)}
               </CardContent>
             </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Pemasukan DP Hangus</CardTitle>
+            <Card size="sm" className="kt-wash-amber">
+              <CardHeader className="pb-1">
+                <CardTitle className="text-[11px] font-medium text-muted-foreground">
+                  Pemasukan DP Hangus
+                </CardTitle>
               </CardHeader>
-              <CardContent className="text-2xl font-bold text-amber-600">
+              <CardContent className="text-base sm:text-xl font-bold tabular-nums text-amber-800">
                 {formatRupiah(pendapatanStats.dpHangus)}
               </CardContent>
             </Card>
@@ -650,36 +664,74 @@ export default function LaporanPage() {
 
           <div className="grid gap-4 md:grid-cols-2">
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Pendapatan per Cabang</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-1.5 text-sm">
+              <CardContent className="space-y-3 text-sm">
                 {pendapatanStats.perCabang.length === 0 ? (
                   <p className="text-muted-foreground">Belum ada data.</p>
                 ) : (
-                  pendapatanStats.perCabang.map(([nama, val]) => (
-                    <div key={nama} className="flex justify-between">
-                      <span>{nama}</span>
-                      <span className="font-semibold">{formatRupiah(val)}</span>
-                    </div>
-                  ))
+                  (() => {
+                    const maxVal = Math.max(
+                      1,
+                      ...pendapatanStats.perCabang.map(([, v]) => v)
+                    );
+                    return pendapatanStats.perCabang.map(([nama, val]) => {
+                      const pct = Math.max(4, Math.round((val / maxVal) * 100));
+                      return (
+                        <div key={nama} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-medium">{nama}</span>
+                            <span className="shrink-0 font-semibold tabular-nums">
+                              {formatRupiah(val)}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full bg-amber-400"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()
                 )}
               </CardContent>
             </Card>
             <Card>
-              <CardHeader>
+              <CardHeader className="pb-3">
                 <CardTitle className="text-sm">Pendapatan per Produk</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-1.5 text-sm">
+              <CardContent className="space-y-3 text-sm">
                 {pendapatanStats.perProduk.length === 0 ? (
                   <p className="text-muted-foreground">Belum ada data.</p>
                 ) : (
-                  pendapatanStats.perProduk.map(([nama, val]) => (
-                    <div key={nama} className="flex justify-between">
-                      <span>{nama}</span>
-                      <span className="font-semibold">{formatRupiah(val)}</span>
-                    </div>
-                  ))
+                  (() => {
+                    const maxVal = Math.max(
+                      1,
+                      ...pendapatanStats.perProduk.map(([, v]) => v)
+                    );
+                    return pendapatanStats.perProduk.map(([nama, val]) => {
+                      const pct = Math.max(4, Math.round((val / maxVal) * 100));
+                      return (
+                        <div key={nama} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-medium">{nama}</span>
+                            <span className="shrink-0 font-semibold tabular-nums">
+                              {formatRupiah(val)}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full bg-emerald-400"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()
                 )}
               </CardContent>
             </Card>
@@ -695,17 +747,17 @@ export default function LaporanPage() {
                 hasil penawaran/follow-up tim prospek.
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-4 sm:grid-cols-2">
-              <div className="flex items-center justify-between rounded-md border p-3 text-sm">
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-xl border border-emerald-200/70 bg-emerald-50/40 p-3.5 text-sm">
                 <div>
-                  <div className="font-medium text-emerald-600">
+                  <div className="font-semibold text-emerald-700">
                     Datang Langsung (Inbound)
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {pendapatanStats.langsungCount} transaksi selesai
                   </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right tabular-nums">
                   <div className="font-bold">
                     {formatRupiah(pendapatanStats.langsungTotal)}
                   </div>
@@ -720,16 +772,16 @@ export default function LaporanPage() {
                   </div>
                 </div>
               </div>
-              <div className="flex items-center justify-between rounded-md border p-3 text-sm">
+              <div className="flex items-center justify-between rounded-xl border border-sky-200/70 bg-sky-50/40 p-3.5 text-sm">
                 <div>
-                  <div className="font-medium text-blue-600">
+                  <div className="font-semibold text-sky-700">
                     Dari Prospek (Ditawari)
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {pendapatanStats.prospekCount} transaksi selesai
                   </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right tabular-nums">
                   <div className="font-bold">
                     {formatRupiah(pendapatanStats.prospekTotal)}
                   </div>

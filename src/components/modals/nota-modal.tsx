@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatRupiah, formatTanggalLengkap } from "@/lib/formatters";
+import { calcDefaultDiscountPercent } from "@/lib/rental-utils";
 import { downloadElementAsJpg, downloadElementAsPdf } from "@/lib/document-export";
 import { Button } from "@/components/ui/button";
+import { CopyCodeButton } from "@/components/ui/copy-code-button";
 import {
   Dialog,
   DialogContent,
@@ -106,7 +108,7 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
            nama_event, lokasi_event, posisi_pemesan, jaminan, catatan,
            cabang(nama_cabang, kode_cabang, alamat, no_telepon),
            customer(nama, kontak, email, alamat, instansi),
-           pemesanan_item(id, jumlah_unit, harga_satuan_dipakai, diskon_item, subtotal, produk(nama_produk, kode_produk)),
+           pemesanan_item(id, jumlah_unit, harga_asli_per_hari, harga_satuan_dipakai, diskon_item, subtotal, produk(nama_produk, kode_produk)),
            pembayaran(id, jenis_pembayaran, nominal, metode_pembayaran, tanggal_bayar, is_hangus)`
         )
         .eq("id", pemesananId)
@@ -176,20 +178,61 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
   const totalTagihan = Number(data?.total_biaya || 0);
   const sisaTagihan = Math.max(0, totalTagihan - totalTerbayar);
 
+  // Perhitungan Harga Asli & Diskon Promo Produk (Double Diskon)
+  const durasiNota = Math.max(1, Number(data?.durasi_hari || 1));
+  const totalDiskonPromoProduk = (data?.pemesanan_item ?? []).reduce(
+    (sum, item) => {
+      const asli = Number(
+        (item as { harga_asli_per_hari?: number | null }).harga_asli_per_hari ||
+          0
+      );
+      const jual = Number(item.harga_satuan_dipakai || 0);
+      if (asli > jual) {
+        return sum + (asli - jual) * Number(item.jumlah_unit || 0) * durasiNota;
+      }
+      return sum;
+    },
+    0
+  );
+  const subtotalHargaAsli = subtotalBruto + totalDiskonPromoProduk;
+  const totalHemat = totalDiskonPromoProduk + diskon;
+  const totalHematPct =
+    subtotalHargaAsli > 0 && totalHemat > 0
+      ? Math.round((totalHemat / subtotalHargaAsli) * 100)
+      : 0;
+
   const badgeStyle =
     totalTagihan === 0 || sisaTagihan === 0
-      ? { label: "LUNAS", bg: "#dcfce7", color: "#15803d" }
+      ? { label: "LUNAS", bg: "#ecfdf5", color: "#065f46", border: "#a7f3d0" }
       : totalTerbayar > 0
-        ? { label: "DP / TERBAYAR SEBAGIAN", bg: "#fef3c7", color: "#b45309" }
-        : { label: "BELUM BAYAR", bg: "#fee2e2", color: "#b91c1c" };
+        ? {
+            label: "DP / TERBAYAR SEBAGIAN",
+            bg: "#fffbeb",
+            color: "#92400e",
+            border: "#fde68a",
+          }
+        : {
+            label: "BELUM BAYAR",
+            bg: "#fff1f2",
+            color: "#9f1239",
+            border: "#fecdd3",
+          };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[95vw] sm:max-w-4xl max-h-[92vh] overflow-y-auto p-5 sm:p-6">
+      <DialogContent className="w-[calc(100vw-1rem)] sm:max-w-4xl max-h-[92dvh] overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pr-8">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pr-7">
             <div className="min-w-0">
-              <DialogTitle>Nota Penyewaan</DialogTitle>
+              <DialogTitle className="flex flex-wrap items-center gap-1.5 text-base sm:text-lg">
+                <span>Nota Penyewaan</span>
+                {data && (
+                  <span className="inline-flex items-center gap-1 font-mono text-xs font-normal text-muted-foreground">
+                    ({data.kode_pemesanan})
+                    <CopyCodeButton code={data.kode_pemesanan} />
+                  </span>
+                )}
+              </DialogTitle>
               <DialogDescription className="mt-0.5">
                 {data
                   ? `Pratinjau dokumen resmi ${data.kode_pemesanan} — unduh dalam format PDF atau JPG.`
@@ -197,10 +240,11 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
               </DialogDescription>
             </div>
             {data && (
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap shrink-0 items-center gap-2">
                 <Button
                   size="sm"
                   variant="outline"
+                  className="flex-1 sm:flex-none"
                   onClick={handleDownloadJpg}
                   disabled={exporting !== null}
                 >
@@ -213,6 +257,7 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
                 </Button>
                 <Button
                   size="sm"
+                  className="flex-1 sm:flex-none"
                   onClick={handleDownloadPdf}
                   disabled={exporting !== null}
                 >
@@ -237,169 +282,216 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
             Data nota tidak ditemukan.
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border bg-muted/30 p-3 sm:p-5">
-            {/* Printable white canvas (fixed width for consistent PDF/JPG layout) */}
-            <div
-              ref={docRef}
-              style={{
-                width: "720px",
-                backgroundColor: "#ffffff",
-                color: "#0f172a",
-                fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
-              }}
-              className="mx-auto rounded-md border border-slate-200 p-8 shadow-sm"
-            >
-              {/* Header */}
+          <div className="space-y-2">
+            <p className="text-[11px] text-muted-foreground sm:hidden">
+              Geser ke samping untuk melihat seluruh pratinjau nota, atau tekan tombol Download PDF/JPG di atas.
+            </p>
+            <div className="max-w-full overflow-x-auto rounded-lg border bg-muted/40 p-2.5 sm:p-5">
+              {/* Printable white canvas (fixed width for consistent PDF/JPG layout) */}
               <div
-                className="flex items-start justify-between pb-5"
-                style={{ borderBottom: "2px solid #0f172a" }}
+                ref={docRef}
+                style={{
+                  width: "720px",
+                  backgroundColor: "#ffffff",
+                  color: "#1f2937",
+                  borderRadius: 12,
+                  border: "1px solid #e2e8f0",
+                  overflow: "hidden",
+                  fontFamily:
+                    "var(--font-jakarta), system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+                }}
+                className="mx-auto shadow-sm"
               >
-                <div className="flex items-center gap-3.5">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src="/logo.svg"
-                    alt="Kanal Tiga"
-                    style={{ width: 44, height: 44 }}
-                  />
-                  <div>
+                {/* Brand Accent Bar Kanal Tiga (#1F2937 + #F8981C) */}
+                <div
+                  style={{
+                    height: 6,
+                    width: "100%",
+                    background:
+                      "linear-gradient(90deg, #1f2937 0%, #1f2937 72%, #f8981c 72%, #f8981c 100%)",
+                  }}
+                />
+
+                <div style={{ padding: "28px 32px 26px" }}>
+                {/* Header */}
+                <div
+                  className="flex items-start justify-between pb-5"
+                  style={{ borderBottom: "1.5px solid #e2e8f0" }}
+                >
+                  <div className="flex items-center gap-3.5">
                     <div
                       style={{
-                        fontSize: 20,
-                        fontWeight: 800,
-                        letterSpacing: "-0.02em",
-                        color: "#0f172a",
+                        width: 48,
+                        height: 48,
+                        borderRadius: 12,
+                        border: "1px solid #fde68a",
+                        backgroundColor: "#fffbeb",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: 6,
+                        flexShrink: 0,
                       }}
                     >
-                      KANAL TIGA
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src="/logo.svg"
+                        alt="Kanal Tiga"
+                        style={{ width: 34, height: 34, objectFit: "contain" }}
+                      />
                     </div>
-                    <div style={{ fontSize: 12, color: "#475569", marginTop: 2 }}>
-                      {data.cabang?.nama_cabang ?? "Cabang Utama"}
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 20,
+                          fontWeight: 800,
+                          letterSpacing: "-0.02em",
+                          color: "#1f2937",
+                        }}
+                      >
+                        KANAL TIGA
+                      </div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "#475569", marginTop: 2 }}>
+                        {data.cabang?.nama_cabang ?? "Cabang Utama"}
+                      </div>
+                      {data.cabang?.alamat && (
+                        <div style={{ fontSize: 11, color: "#64748b", marginTop: 1 }}>
+                          {data.cabang.alamat}
+                        </div>
+                      )}
+                      {data.cabang?.no_telepon && (
+                        <div style={{ fontSize: 11, color: "#64748b" }}>
+                          Telp/WA: {data.cabang.no_telepon}
+                        </div>
+                      )}
                     </div>
-                    {data.cabang?.alamat && (
-                      <div style={{ fontSize: 11, color: "#64748b", marginTop: 1 }}>
-                        {data.cabang.alamat}
-                      </div>
-                    )}
-                    {data.cabang?.no_telepon && (
-                      <div style={{ fontSize: 11, color: "#64748b" }}>
-                        Telp/WA: {data.cabang.no_telepon}
-                      </div>
-                    )}
                   </div>
-                </div>
 
-                <div className="text-right">
-                  <div
-                    style={{
-                      fontSize: 18,
-                      fontWeight: 800,
-                      letterSpacing: "0.04em",
-                      color: "#0f172a",
-                    }}
-                  >
-                    NOTA PENYEWAAN
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: "#334155",
-                      marginTop: 2,
-                      fontFamily: "monospace",
-                    }}
-                  >
-                    {data.kode_pemesanan}
-                  </div>
-                  <div style={{ marginTop: 8 }}>
-                    <span
+                  <div className="text-right">
+                    <div
                       style={{
-                        display: "inline-block",
-                        padding: "3px 10px",
-                        borderRadius: 999,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        backgroundColor: badgeStyle.bg,
-                        color: badgeStyle.color,
+                        fontSize: 17,
+                        fontWeight: 800,
+                        letterSpacing: "0.05em",
+                        color: "#1f2937",
                       }}
                     >
-                      {badgeStyle.label}
-                    </span>
+                      NOTA PENYEWAAN
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: "#d97706",
+                        marginTop: 2,
+                        fontFamily: "monospace",
+                      }}
+                    >
+                      {data.kode_pemesanan}
+                    </div>
+                    <div style={{ marginTop: 8 }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          padding: "3px 11px",
+                          borderRadius: 999,
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          backgroundColor: badgeStyle.bg,
+                          color: badgeStyle.color,
+                          border: `1px solid ${badgeStyle.border}`,
+                        }}
+                      >
+                        {badgeStyle.label}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Customer & Event Info */}
-              <div className="grid grid-cols-2 gap-6 py-5" style={{ fontSize: 12 }}>
-                <div>
+                {/* Event & Customer Info (2 Soft Cards — Nama Acara Utama, PIC di bawah) */}
+                <div className="grid grid-cols-2 gap-4 py-5" style={{ fontSize: 12 }}>
                   <div
                     style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
-                      color: "#64748b",
-                      marginBottom: 6,
+                      backgroundColor: "#f8fafc",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 10,
+                      padding: "12px 14px",
                     }}
                   >
-                    Data Penyewa
-                  </div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>
-                    {data.customer?.nama ?? "-"}
-                  </div>
-                  {data.customer?.instansi && (
-                    <div style={{ color: "#334155", marginTop: 2 }}>
-                      Instansi: {data.customer.instansi}
+                    <div
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        color: "#64748b",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Identitas Acara &amp; Penyewa
+                    </div>
+                    <div style={{ fontSize: 14.5, fontWeight: 800, color: "#1f2937", lineHeight: 1.3 }}>
+                      {data.nama_event || data.customer?.nama || "-"}
+                    </div>
+                    <div style={{ color: "#1e293b", marginTop: 4, fontWeight: 600 }}>
+                      PIC: {data.customer?.nama ?? "-"}
                       {data.posisi_pemesan ? ` (${data.posisi_pemesan})` : ""}
                     </div>
-                  )}
-                  {data.customer?.kontak && (
-                    <div style={{ color: "#334155", marginTop: 2 }}>
-                      Telp/WA: {data.customer.kontak}
-                    </div>
-                  )}
-                  {data.customer?.alamat && (
-                    <div style={{ color: "#475569", marginTop: 2 }}>
-                      {data.customer.alamat}
-                    </div>
-                  )}
-                </div>
+                    {data.customer?.instansi && (
+                      <div style={{ color: "#475569", marginTop: 2 }}>
+                        Instansi: {data.customer.instansi}
+                      </div>
+                    )}
+                    {data.customer?.kontak && (
+                      <div style={{ color: "#475569", marginTop: 2 }}>
+                        Telp/WA: {data.customer.kontak}
+                      </div>
+                    )}
+                    {data.customer?.alamat && (
+                      <div style={{ color: "#64748b", marginTop: 2 }}>
+                        {data.customer.alamat}
+                      </div>
+                    )}
+                  </div>
 
-                <div>
                   <div
                     style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
-                      color: "#64748b",
-                      marginBottom: 6,
+                      backgroundColor: "#f8fafc",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 10,
+                      padding: "12px 14px",
                     }}
                   >
-                    Detail Acara &amp; Periode Sewa
-                  </div>
-                  {data.nama_event && (
-                    <div style={{ fontWeight: 600, color: "#0f172a" }}>
-                      Acara: {data.nama_event}
+                    <div
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        color: "#64748b",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Detail Lokasi &amp; Periode Sewa
                     </div>
-                  )}
-                  {data.lokasi_event && (
-                    <div style={{ color: "#334155", marginTop: 2 }}>
-                      Lokasi: {data.lokasi_event}
+                    {data.lokasi_event && (
+                      <div style={{ fontWeight: 600, color: "#1f2937" }}>
+                        Lokasi: {data.lokasi_event}
+                      </div>
+                    )}
+                    <div style={{ color: "#334155", marginTop: 3 }}>
+                      Mulai: {formatTanggalLengkap(data.tanggal_mulai)}
                     </div>
-                  )}
-                  <div style={{ color: "#334155", marginTop: 2 }}>
-                    Mulai: {formatTanggalLengkap(data.tanggal_mulai)}
-                  </div>
-                  <div style={{ color: "#334155", marginTop: 1 }}>
-                    Selesai: {formatTanggalLengkap(data.tanggal_selesai)}
-                  </div>
-                  {data.jaminan && (
-                    <div style={{ color: "#334155", marginTop: 2 }}>
-                      Jaminan: {data.jaminan}
+                    <div style={{ color: "#334155", marginTop: 1.5 }}>
+                      Selesai: {formatTanggalLengkap(data.tanggal_selesai)}
                     </div>
-                  )}
+                    {data.jaminan && (
+                      <div style={{ color: "#334155", marginTop: 3 }}>
+                        Jaminan: {data.jaminan}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
 
               {/* Items Table */}
               <div style={{ marginTop: 4 }}>
@@ -471,39 +563,88 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {(data.pemesanan_item ?? []).map((item) => (
-                      <tr
-                        key={item.id}
-                        style={{ borderBottom: "1px solid #e2e8f0" }}
-                      >
-                        <td style={{ padding: "8px 10px", fontWeight: 500 }}>
-                          <div>{item.produk?.nama_produk ?? "-"}</div>
-                          {Number(item.diskon_item || 0) > 0 && (
-                            <div style={{ fontSize: 10.5, color: "#b91c1c" }}>
-                              Diskon item: −{formatRupiah(Number(item.diskon_item))}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ padding: "8px 8px", textAlign: "center" }}>
-                          {item.jumlah_unit} unit
-                        </td>
-                        <td style={{ padding: "8px 8px", textAlign: "center" }}>
-                          {data.durasi_hari} hari
-                        </td>
-                        <td style={{ padding: "8px 10px", textAlign: "right" }}>
-                          {formatRupiah(Number(item.harga_satuan_dipakai))}
-                        </td>
-                        <td
-                          style={{
-                            padding: "8px 10px",
-                            textAlign: "right",
-                            fontWeight: 600,
-                          }}
+                    {(data.pemesanan_item ?? []).map((item) => {
+                      const hargaAsli = Number(
+                        (item as { harga_asli_per_hari?: number | null })
+                          .harga_asli_per_hari || 0
+                      );
+                      const hargaJual = Number(item.harga_satuan_dipakai || 0);
+                      const promoPct = calcDefaultDiscountPercent(
+                        hargaAsli,
+                        hargaJual
+                      );
+                      return (
+                        <tr
+                          key={item.id}
+                          style={{ borderBottom: "1px solid #e2e8f0" }}
                         >
-                          {formatRupiah(Number(item.subtotal))}
-                        </td>
-                      </tr>
-                    ))}
+                          <td style={{ padding: "8px 10px", fontWeight: 500 }}>
+                            <div>{item.produk?.nama_produk ?? "-"}</div>
+                            {Number(item.diskon_item || 0) > 0 && (
+                              <div style={{ fontSize: 10.5, color: "#b91c1c" }}>
+                                Diskon item: −
+                                {formatRupiah(Number(item.diskon_item))}
+                              </div>
+                            )}
+                          </td>
+                          <td
+                            style={{ padding: "8px 8px", textAlign: "center" }}
+                          >
+                            {item.jumlah_unit} unit
+                          </td>
+                          <td
+                            style={{ padding: "8px 8px", textAlign: "center" }}
+                          >
+                            {data.durasi_hari} hari
+                          </td>
+                          <td
+                            style={{ padding: "8px 10px", textAlign: "right" }}
+                          >
+                            {promoPct > 0 ? (
+                              <div>
+                                <span
+                                  style={{
+                                    textDecoration: "line-through",
+                                    color: "#94a3b8",
+                                    fontSize: 10.5,
+                                    marginRight: 4,
+                                  }}
+                                >
+                                  {formatRupiah(hargaAsli)}
+                                </span>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "1px 5px",
+                                    borderRadius: 4,
+                                    backgroundColor: "#dcfce7",
+                                    color: "#15803d",
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  −{promoPct}%
+                                </span>
+                                <div style={{ fontWeight: 600, color: "#0f172a" }}>
+                                  {formatRupiah(hargaJual)}
+                                </div>
+                              </div>
+                            ) : (
+                              formatRupiah(hargaJual)
+                            )}
+                          </td>
+                          <td
+                            style={{
+                              padding: "8px 10px",
+                              textAlign: "right",
+                              fontWeight: 600,
+                            }}
+                          >
+                            {formatRupiah(Number(item.subtotal))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -582,26 +723,52 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
                 {/* Right: Financial Summary */}
                 <div
                   style={{
-                    backgroundColor: "#f8fafc",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: 6,
-                    padding: "12px 14px",
+                    backgroundColor: "#fafbfd",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: 10,
+                    padding: "14px 16px",
                     fontSize: 12,
                     alignSelf: "start",
                   }}
                 >
-                  <div className="flex justify-between py-1">
-                    <span style={{ color: "#475569" }}>Subtotal</span>
-                    <span style={{ fontWeight: 600 }}>
-                      {formatRupiah(subtotalBruto)}
-                    </span>
-                  </div>
+                  {totalDiskonPromoProduk > 0 ? (
+                    <>
+                      <div className="flex justify-between py-1">
+                        <span style={{ color: "#64748b" }}>
+                          Harga Normal (Asli)
+                        </span>
+                        <span
+                          style={{
+                            color: "#64748b",
+                            textDecoration: "line-through",
+                          }}
+                        >
+                          {formatRupiah(subtotalHargaAsli)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1">
+                        <span style={{ color: "#15803d", fontWeight: 500 }}>
+                          Diskon Promo Produk
+                        </span>
+                        <span style={{ fontWeight: 600, color: "#15803d" }}>
+                          − {formatRupiah(totalDiskonPromoProduk)}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex justify-between py-1">
+                      <span style={{ color: "#475569" }}>Subtotal</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {formatRupiah(subtotalBruto)}
+                      </span>
+                    </div>
+                  )}
                   {diskon > 0 && (
                     <div className="flex justify-between py-1">
                       <span style={{ color: "#475569" }}>
                         {data.jenis_diskon
-                          ? (DISKON_LABEL[data.jenis_diskon] ?? "Diskon")
-                          : "Diskon"}
+                          ? (DISKON_LABEL[data.jenis_diskon] ?? "Diskon Tambahan")
+                          : "Diskon Tambahan"}
                       </span>
                       <span style={{ fontWeight: 600, color: "#b91c1c" }}>
                         − {formatRupiah(diskon)}
@@ -638,6 +805,26 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
                     <span>Sisa Tagihan</span>
                     <span>{formatRupiah(sisaTagihan)}</span>
                   </div>
+                  {totalHemat > 0 && (
+                    <div
+                      className="flex justify-between items-center mt-2.5"
+                      style={{
+                        backgroundColor: "#ecfdf5",
+                        border: "1px solid #a7f3d0",
+                        color: "#065f46",
+                        borderRadius: 8,
+                        padding: "7px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span>
+                        Total Hemat Anda
+                        {totalHematPct > 0 ? ` (${totalHematPct}%)` : ""}
+                      </span>
+                      <span>{formatRupiah(totalHemat)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -660,6 +847,8 @@ export function NotaModal({ pemesananId, open, onOpenChange }: NotaModalProps) {
                 </span>
                 <span>Dokumen resmi dicetak dari sistem Kanal Tiga</span>
               </div>
+              </div>
+            </div>
             </div>
           </div>
         )}

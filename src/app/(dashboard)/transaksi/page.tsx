@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   ExternalLink,
@@ -12,6 +13,7 @@ import {
   Loader2,
   Percent,
   Play,
+  RotateCcw,
   Tag,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -27,6 +29,13 @@ import {
 } from "@/lib/constants";
 import { formatRupiah, formatTanggalLengkap } from "@/lib/formatters";
 import {
+  buildMonthOptions,
+  matchesMonth,
+  paginateItems,
+} from "@/lib/table-utils";
+import { TableToolbar } from "@/components/ui/table-toolbar";
+import { TablePagination } from "@/components/ui/table-pagination";
+import {
   computePoolAllocations,
   generatePembagianHasil,
   hitungProporsiBensin,
@@ -35,10 +44,13 @@ import {
 import type { Karyawan, Pemesanan } from "@/types/database";
 import { NotaModal } from "@/components/modals/nota-modal";
 import { Button } from "@/components/ui/button";
+import { CopyCodeButton } from "@/components/ui/copy-code-button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { logActivity } from "@/lib/audit-log";
 import {
   Select,
   SelectContent,
@@ -88,11 +100,13 @@ interface TransaksiRow extends Pemesanan {
     subtotal: number;
     produk?: { nama_produk: string } | null;
   }>;
+  pembagian_hasil?: Array<{ id: string }>;
 }
 
 export default function TransaksiPage() {
   const router = useRouter();
   const { selectedBranchId, userProfile } = useBranch();
+  const isOwner = userProfile?.role === USER_ROLES.OWNER;
   const canManage =
     userProfile?.role === USER_ROLES.OWNER ||
     userProfile?.role === USER_ROLES.ADMIN_CABANG;
@@ -101,6 +115,10 @@ export default function TransaksiPage() {
   const [karyawanList, setKaryawanList] = useState<Karyawan[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [asalFilter, setAsalFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
+  const [monthFilter, setMonthFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [startTarget, setStartTarget] = useState<TransaksiRow | null>(null);
@@ -122,6 +140,27 @@ export default function TransaksiPage() {
   const [checkingOwnership, setCheckingOwnership] = useState(false);
   const [notaPemesananId, setNotaPemesananId] = useState<string | null>(null);
 
+  // Modal Batalkan Selesai (Khusus Owner)
+  const [cancelFinishTarget, setCancelFinishTarget] =
+    useState<TransaksiRow | null>(null);
+  const [cancelFinishChecking, setCancelFinishChecking] = useState(false);
+  const [cancelFinishBlocked, setCancelFinishBlocked] = useState<{
+    phId: string;
+    paidLabels: string[];
+  } | null>(null);
+  const [cancelFinishSummary, setCancelFinishSummary] = useState<{
+    phId: string | null;
+    dasarPembagian: number;
+    alokasiGaji: number;
+    alokasiDividen: number;
+    alokasiKas: number;
+    linkedExpenseCount: number;
+  } | null>(null);
+  const [cancelFinishReason, setCancelFinishReason] = useState("");
+  const [cancelFinishDeleteExpenses, setCancelFinishDeleteExpenses] =
+    useState(true);
+  const [cancelingFinish, setCancelingFinish] = useState(false);
+
   // Modal Atur Diskon
   const [diskonTarget, setDiskonTarget] =
     useState<DiskonTargetPemesanan | null>(null);
@@ -132,7 +171,7 @@ export default function TransaksiPage() {
     let query = supabase
       .from("pemesanan")
       .select(
-        "*, customer(nama, kontak), cabang(nama_cabang, persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, subtotal, produk(nama_produk))"
+        "*, customer(nama, kontak), cabang(nama_cabang, persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, subtotal, produk(nama_produk)), pembagian_hasil(id)"
       )
       .in("status", ["sudah_dp", "berlangsung", "selesai"])
       .order("tanggal_mulai", { ascending: false });
@@ -260,6 +299,18 @@ export default function TransaksiPage() {
       return;
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: row.cabang_id,
+      module: "transaksi",
+      action: "status_change",
+      entityId: row.id,
+      entityLabel: row.kode_pemesanan,
+      summary: `Memulai penyewaan (serah terima barang) ${row.kode_pemesanan}`,
+      beforeData: { status: "sudah_dp" },
+      afterData: { status: "berlangsung" },
+    });
+
     toast.success(
       `Serah terima barang ${row.kode_pemesanan} dicatat (Berlangsung).`
     );
@@ -337,6 +388,7 @@ export default function TransaksiPage() {
         await supabase.from("mutasi_kas").insert({
           cabang_id: finishTarget.cabang_id,
           pembagian_hasil_id: null,
+          pengeluaran_id: bensinExp.id,
           jenis: "keluar",
           nominal: bensinNum,
           tanggal: effectiveFinishDate,
@@ -374,26 +426,32 @@ export default function TransaksiPage() {
 
     // 2. Catat pengeluaran parkir/biaya lain transaksi (bila diisi)
     if (parkirNum > 0) {
-      const { error: parkirErr } = await supabase.from("pengeluaran").insert({
-        cabang_id: finishTarget.cabang_id,
-        pemesanan_id: finishTarget.id,
-        kategori: "parkir",
-        nominal: parkirNum,
-        tanggal: effectiveFinishDate,
-        penerima_karyawan_id: null,
-        sudah_dibayar: true,
-        tanggal_bayar: new Date().toISOString(),
-        keterangan:
-          biayaKet.trim() ||
-          (isSponsorZero
-            ? `Biaya parkir transaksi sponsor ${finishTarget.kode_pemesanan} (Kas)`
-            : `Biaya parkir/operasional transaksi ${finishTarget.kode_pemesanan}`),
-        created_by: userProfile?.id ?? null,
-      });
+      const { data: parkirExp, error: parkirErr } = await supabase
+        .from("pengeluaran")
+        .insert({
+          cabang_id: finishTarget.cabang_id,
+          pemesanan_id: finishTarget.id,
+          kategori: "parkir",
+          nominal: parkirNum,
+          tanggal: effectiveFinishDate,
+          penerima_karyawan_id: null,
+          sudah_dibayar: true,
+          tanggal_bayar: new Date().toISOString(),
+          keterangan:
+            biayaKet.trim() ||
+            (isSponsorZero
+              ? `Biaya parkir transaksi sponsor ${finishTarget.kode_pemesanan} (Kas)`
+              : `Biaya parkir/operasional transaksi ${finishTarget.kode_pemesanan}`),
+          created_by: userProfile?.id ?? null,
+        })
+        .select("id")
+        .single();
 
-      if (parkirErr) {
+      if (parkirErr || !parkirExp) {
         setFinishing(false);
-        toast.error("Gagal mencatat biaya parkir: " + parkirErr.message);
+        toast.error(
+          "Gagal mencatat biaya parkir: " + (parkirErr?.message ?? "")
+        );
         return;
       }
 
@@ -401,6 +459,7 @@ export default function TransaksiPage() {
         await supabase.from("mutasi_kas").insert({
           cabang_id: finishTarget.cabang_id,
           pembagian_hasil_id: null,
+          pengeluaran_id: parkirExp.id,
           jenis: "keluar",
           nominal: parkirNum,
           tanggal: effectiveFinishDate,
@@ -441,6 +500,23 @@ export default function TransaksiPage() {
       return;
     }
 
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: finishTarget.cabang_id,
+      module: "transaksi",
+      action: "status_change",
+      entityId: finishTarget.id,
+      entityLabel: finishTarget.kode_pemesanan,
+      summary: `Menyelesaikan transaksi ${finishTarget.kode_pemesanan} & menghitung pembagian hasil`,
+      beforeData: { status: "berlangsung" },
+      afterData: {
+        status: "selesai",
+        tanggal_selesai_catat: effectiveFinishDate,
+        bensin: bensinNum,
+        parkir: parkirNum,
+      },
+    });
+
     setFinishing(false);
     toast.success(
       `Transaksi ${finishTarget.kode_pemesanan} selesai & pembagian hasil (45/50/5) siap diproses.`
@@ -449,31 +525,283 @@ export default function TransaksiPage() {
     await fetchTransaksi();
   }
 
+  async function openCancelFinishDialog(row: TransaksiRow) {
+    if (!isOwner) return;
+    setCancelFinishTarget(row);
+    setCancelFinishChecking(true);
+    setCancelFinishBlocked(null);
+    setCancelFinishSummary(null);
+    setCancelFinishReason("");
+    setCancelFinishDeleteExpenses(true);
+
+    const supabase = createClient();
+    const [{ data: phRows, error: phErr }, { data: expRows, error: expErr }] =
+      await Promise.all([
+        supabase
+          .from("pembagian_hasil")
+          .select(
+            "id, dasar_pembagian, alokasi_gaji_45, alokasi_dividen_50, alokasi_kas_5, pembagian_gaji_detail(id, nominal, sudah_dibayar, karyawan(nama_karyawan)), pembagian_dividen_detail(id, nominal, sudah_dibayar, pemilik(nama_pemilik))"
+          )
+          .eq("pemesanan_id", row.id),
+        supabase
+          .from("pengeluaran")
+          .select("id, kategori, nominal, sudah_dibayar")
+          .eq("pemesanan_id", row.id),
+      ]);
+
+    if (phErr || expErr) {
+      toast.error(
+        "Gagal memeriksa status pembagian hasil: " +
+          (phErr?.message ?? expErr?.message ?? "")
+      );
+      setCancelFinishChecking(false);
+      setCancelFinishTarget(null);
+      return;
+    }
+
+    const ph = (phRows?.[0] ?? null) as unknown as {
+      id: string;
+      dasar_pembagian: number;
+      alokasi_gaji_45: number;
+      alokasi_dividen_50: number;
+      alokasi_kas_5: number;
+      pembagian_gaji_detail?: Array<{
+        id: string;
+        nominal: number;
+        sudah_dibayar: boolean;
+        karyawan?: { nama_karyawan: string } | null;
+      }>;
+      pembagian_dividen_detail?: Array<{
+        id: string;
+        nominal: number;
+        sudah_dibayar: boolean;
+        pemilik?: { nama_pemilik: string } | null;
+      }>;
+    } | null;
+
+    const expenses = (expRows ?? []) as Array<{
+      id: string;
+      kategori: string;
+      nominal: number;
+      sudah_dibayar: boolean;
+    }>;
+
+    const paidLabels: string[] = [];
+    if (ph) {
+      for (const g of ph.pembagian_gaji_detail ?? []) {
+        if (g.sudah_dibayar && Number(g.nominal) > 0) {
+          paidLabels.push(
+            `Gaji ${g.karyawan?.nama_karyawan ?? "Karyawan"} (${formatRupiah(g.nominal)})`
+          );
+        }
+      }
+      for (const d of ph.pembagian_dividen_detail ?? []) {
+        if (d.sudah_dibayar && Number(d.nominal) > 0) {
+          paidLabels.push(
+            `Dividen ${d.pemilik?.nama_pemilik ?? "Pemilik"} (${formatRupiah(d.nominal)})`
+          );
+        }
+      }
+    }
+    for (const e of expenses) {
+      if (e.kategori === "bensin" && e.sudah_dibayar && Number(e.nominal) > 0) {
+        paidLabels.push(`Reimburse Bensin (${formatRupiah(e.nominal)})`);
+      }
+    }
+
+    if (paidLabels.length > 0 && ph) {
+      setCancelFinishBlocked({ phId: ph.id, paidLabels });
+    } else {
+      setCancelFinishSummary({
+        phId: ph?.id ?? null,
+        dasarPembagian: Number(ph?.dasar_pembagian ?? 0),
+        alokasiGaji: Number(ph?.alokasi_gaji_45 ?? 0),
+        alokasiDividen: Number(ph?.alokasi_dividen_50 ?? 0),
+        alokasiKas: Number(ph?.alokasi_kas_5 ?? 0),
+        linkedExpenseCount: expenses.length,
+      });
+    }
+
+    setCancelFinishChecking(false);
+  }
+
+  async function handleConfirmCancelFinish() {
+    if (!cancelFinishTarget || !cancelFinishSummary || !isOwner) return;
+    const reason = cancelFinishReason.trim();
+    if (reason.length < 3) {
+      toast.error("Alasan pembatalan wajib diisi (minimal 3 karakter).");
+      return;
+    }
+
+    setCancelingFinish(true);
+    const supabase = createClient();
+
+    try {
+      const phId = cancelFinishSummary.phId;
+
+      if (phId) {
+        const { error: kasErr } = await supabase
+          .from("mutasi_kas")
+          .delete()
+          .eq("pembagian_hasil_id", phId);
+        if (kasErr) throw new Error("Gagal menghapus mutasi kas: " + kasErr.message);
+
+        const { error: gajiErr } = await supabase
+          .from("pembagian_gaji_detail")
+          .delete()
+          .eq("pembagian_hasil_id", phId);
+        if (gajiErr)
+          throw new Error("Gagal menghapus detail gaji: " + gajiErr.message);
+
+        const { error: divErr } = await supabase
+          .from("pembagian_dividen_detail")
+          .delete()
+          .eq("pembagian_hasil_id", phId);
+        if (divErr)
+          throw new Error("Gagal menghapus detail dividen: " + divErr.message);
+
+        const { error: phDelErr } = await supabase
+          .from("pembagian_hasil")
+          .delete()
+          .eq("id", phId);
+        if (phDelErr)
+          throw new Error("Gagal menghapus pembagian hasil: " + phDelErr.message);
+      }
+
+      if (
+        cancelFinishDeleteExpenses &&
+        cancelFinishSummary.linkedExpenseCount > 0
+      ) {
+        const { data: expIds } = await supabase
+          .from("pengeluaran")
+          .select("id")
+          .eq("pemesanan_id", cancelFinishTarget.id);
+
+        const idList = (expIds ?? []).map((x) => x.id);
+        if (idList.length > 0) {
+          await supabase
+            .from("alokasi_bensin_produk")
+            .delete()
+            .in("pengeluaran_id", idList);
+
+          const { error: expDelErr } = await supabase
+            .from("pengeluaran")
+            .delete()
+            .eq("pemesanan_id", cancelFinishTarget.id);
+          if (expDelErr)
+            throw new Error(
+              "Gagal menghapus pengeluaran transaksi: " + expDelErr.message
+            );
+        }
+      }
+
+      const { error: updErr } = await supabase
+        .from("pemesanan")
+        .update({ status: "berlangsung" })
+        .eq("id", cancelFinishTarget.id);
+      if (updErr)
+        throw new Error(
+          "Gagal mengembalikan status transaksi: " + updErr.message
+        );
+
+      await logActivity(supabase, {
+        userProfile,
+        cabangId: cancelFinishTarget.cabang_id,
+        module: "transaksi",
+        action: "undo",
+        entityId: cancelFinishTarget.id,
+        entityLabel: cancelFinishTarget.kode_pemesanan,
+        summary: `Membatalkan status Selesai transaksi ${cancelFinishTarget.kode_pemesanan} (kembali ke Berlangsung)`,
+        reason,
+        beforeData: {
+          status: "selesai",
+          dasar_pembagian: cancelFinishSummary.dasarPembagian,
+          alokasi_gaji: cancelFinishSummary.alokasiGaji,
+          alokasi_dividen: cancelFinishSummary.alokasiDividen,
+          alokasi_kas: cancelFinishSummary.alokasiKas,
+          jumlah_pengeluaran_tertaut: cancelFinishSummary.linkedExpenseCount,
+        },
+        afterData: {
+          status: "berlangsung",
+          hapus_bensin_parkir_tertaut: cancelFinishDeleteExpenses,
+        },
+      });
+
+      toast.success(
+        `Status Selesai ${cancelFinishTarget.kode_pemesanan} dibatalkan (kembali ke Berlangsung).`
+      );
+      setCancelFinishTarget(null);
+      setCancelFinishSummary(null);
+      setCancelFinishReason("");
+      await fetchTransaksi();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Gagal membatalkan status selesai transaksi."
+      );
+    } finally {
+      setCancelingFinish(false);
+    }
+  }
+
+  const monthOptions = useMemo(
+    () => buildMonthOptions(rows.map((r) => r.tanggal_mulai)),
+    [rows]
+  );
+
   const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return rows.filter((r) => {
       const matchStatus = statusFilter === "all" || r.status === statusFilter;
       const matchAsal =
         asalFilter === "all" ||
         (r.asal_pemesanan ?? ASAL_PEMESANAN.DATANG_LANGSUNG) === asalFilter;
-      return matchStatus && matchAsal;
+      if (!matchStatus || !matchAsal) return false;
+      if (!matchesMonth(r.tanggal_mulai, monthFilter)) return false;
+      if (q) {
+        const hay = [
+          r.kode_pemesanan,
+          r.customer?.nama ?? "",
+          r.nama_event ?? "",
+          r.lokasi_event ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  }, [rows, statusFilter, asalFilter]);
+  }, [rows, statusFilter, asalFilter, monthFilter, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, asalFilter, monthFilter, search]);
+
+  const paginatedRows = useMemo(
+    () => paginateItems(filtered, page, pageSize),
+    [filtered, page, pageSize]
+  );
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
           Realisasi Transaksi Penyewaan
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs sm:text-sm text-muted-foreground">
           Kelola serah terima barang hingga penyelesaian sewa untuk memicu
           pembagian hasil 45% / 50% / 5%.
         </p>
       </div>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Tabs value={statusFilter} onValueChange={setStatusFilter}>
-          <TabsList className="flex flex-wrap">
+      <div className="space-y-2.5">
+        <Tabs
+          value={statusFilter}
+          onValueChange={setStatusFilter}
+          className="min-w-0 max-w-full"
+        >
+          <TabsList>
             <TabsTrigger value="all">Semua</TabsTrigger>
             <TabsTrigger value="sudah_dp">Siap Diambil (Sudah DP)</TabsTrigger>
             <TabsTrigger value="berlangsung">Berlangsung</TabsTrigger>
@@ -513,12 +841,192 @@ export default function TransaksiPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
+          <TableToolbar
+            searchValue={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Cari kode nota, customer, nama acara, lokasi..."
+            monthValue={monthFilter}
+            onMonthChange={setMonthFilter}
+            monthOptions={monthOptions}
+            monthPlaceholder="Semua Bulan Acara"
+            totalFiltered={filtered.length}
+            totalAll={rows.length}
+            hasActiveFilter={
+              search.trim() !== "" ||
+              monthFilter !== "ALL" ||
+              statusFilter !== "all" ||
+              asalFilter !== "all"
+            }
+            onReset={() => {
+              setSearch("");
+              setMonthFilter("ALL");
+              setStatusFilter("all");
+              setAsalFilter("all");
+            }}
+          />
+          {/* Mobile Card View */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Memuat transaksi...
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                Belum ada transaksi pada filter ini.
+              </div>
+            ) : (
+              paginatedRows.map((r) => {
+                const sisa = Math.max(
+                  0,
+                  Number(r.total_biaya) - Number(r.total_dibayar)
+                );
+                const phId = r.pembagian_hasil?.[0]?.id;
+                return (
+                  <div
+                    key={`m-${r.id}`}
+                    className="rounded-xl border bg-card p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold break-words">
+                          {r.nama_event || r.customer?.nama || "-"}
+                        </div>
+                        <div className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                          <span>{r.kode_pemesanan}</span>
+                          <CopyCodeButton code={r.kode_pemesanan} />
+                        </div>
+                      </div>
+                      <Badge
+                        variant={
+                          r.status === "selesai" ? "default" : "secondary"
+                        }
+                        className="shrink-0 text-[10px]"
+                      >
+                        {r.status === "sudah_dp" &&
+                        Number(r.total_biaya) > 0 &&
+                        sisa === 0
+                          ? "Siap Diambil (Lunas)"
+                          : (STATUS_PEMESANAN_LABEL[
+                              r.status as StatusPemesanan
+                            ] ?? r.status)}
+                      </Badge>
+                    </div>
+
+                    <div className="space-y-1 text-muted-foreground">
+                      <div>
+                        PIC: {r.customer?.nama ?? "-"}
+                        {r.lokasi_event ? ` • ${r.lokasi_event}` : ""}
+                        {r.cabang?.nama_cabang
+                          ? ` • ${r.cabang.nama_cabang}`
+                          : ""}
+                      </div>
+                      <div>
+                        {formatTanggalLengkap(r.tanggal_mulai)} s/d{" "}
+                        {formatTanggalLengkap(r.tanggal_selesai)}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-2">
+                      <div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Total Biaya
+                        </div>
+                        <div className="font-semibold tabular-nums">
+                          {formatRupiah(r.total_biaya)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-muted-foreground">
+                          Terbayar
+                        </div>
+                        <div className="font-semibold tabular-nums text-emerald-600">
+                          {formatRupiah(r.total_dibayar)}
+                          {sisa > 0 && (
+                            <span className="block text-[10px] text-amber-600">
+                              Kurang {formatRupiah(sisa)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {canManage && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t pt-2.5">
+                        {r.status === "sudah_dp" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs"
+                            disabled={processingId === r.id}
+                            onClick={() => setStartTarget(r)}
+                          >
+                            <Play className="mr-1 h-3.5 w-3.5" />
+                            Mulai Sewa
+                          </Button>
+                        )}
+                        {r.status === "berlangsung" && (
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => void openFinishDialog(r)}
+                          >
+                            <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                            Selesaikan
+                          </Button>
+                        )}
+                        {r.status === "selesai" && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs"
+                              onClick={() =>
+                                router.push(
+                                  phId
+                                    ? `/pembagian-hasil/${phId}`
+                                    : "/pembagian-hasil"
+                                )
+                              }
+                            >
+                              <Percent className="mr-1 h-3.5 w-3.5" />
+                              Lihat Bagi Hasil
+                            </Button>
+                            {isOwner && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs border-amber-300 text-amber-700"
+                                onClick={() => void openCancelFinishDialog(r)}
+                              >
+                                <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                                Batalkan Selesai
+                              </Button>
+                            )}
+                          </>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                          onClick={() => setNotaPemesananId(r.id)}
+                        >
+                          <FileText className="mr-1 h-3.5 w-3.5" />
+                          Nota
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Kode</TableHead>
-                  <TableHead>Customer &amp; Cabang</TableHead>
+                  <TableHead>Acara &amp; PIC</TableHead>
                   <TableHead>Periode Sewa</TableHead>
                   <TableHead className="text-right">Total Biaya</TableHead>
                   <TableHead className="text-right">Terbayar</TableHead>
@@ -548,7 +1056,7 @@ export default function TransaksiPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filtered.map((r) => {
+                  paginatedRows.map((r) => {
                     const sisa = Math.max(
                       0,
                       Number(r.total_biaya) - Number(r.total_dibayar)
@@ -556,24 +1064,21 @@ export default function TransaksiPage() {
                     return (
                       <TableRow key={r.id}>
                         <TableCell className="font-mono text-xs font-semibold">
-                          {r.kode_pemesanan}
+                          <div className="inline-flex items-center gap-1">
+                            <span>{r.kode_pemesanan}</span>
+                            <CopyCodeButton code={r.kode_pemesanan} />
+                          </div>
                         </TableCell>
                         <TableCell>
-                          <div className="font-medium">
-                            {r.customer?.nama ?? "-"}
-                            {r.posisi_pemesan && (
-                              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                ({r.posisi_pemesan})
-                              </span>
-                            )}
+                          <div className="font-semibold">
+                            {r.nama_event || r.customer?.nama || "-"}
                           </div>
-                          {r.nama_event && (
-                            <div className="text-xs font-medium text-foreground/80">
-                              {r.nama_event}
-                              {r.lokasi_event ? ` • ${r.lokasi_event}` : ""}
-                            </div>
-                          )}
-                          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                          <div className="text-xs text-muted-foreground">
+                            PIC: {r.customer?.nama ?? "-"}
+                            {r.posisi_pemesan ? ` (${r.posisi_pemesan})` : ""}
+                            {r.lokasi_event ? ` • ${r.lokasi_event}` : ""}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground mt-0.5">
                             <span>{r.cabang?.nama_cabang ?? "-"}</span>
                             {r.jaminan && (
                               <span>&bull; Jaminan: {r.jaminan}</span>
@@ -717,16 +1222,36 @@ export default function TransaksiPage() {
                                 </Button>
                               )}
                               {r.status === "selesai" && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() =>
-                                    router.push("/pembagian-hasil")
-                                  }
-                                >
-                                  <Percent className="mr-1.5 h-3.5 w-3.5" />
-                                  Lihat Bagi Hasil
-                                </Button>
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      const phId = r.pembagian_hasil?.[0]?.id;
+                                      router.push(
+                                        phId
+                                          ? `/pembagian-hasil/${phId}`
+                                          : "/pembagian-hasil"
+                                      );
+                                    }}
+                                  >
+                                    <Percent className="mr-1.5 h-3.5 w-3.5" />
+                                    Lihat Bagi Hasil
+                                  </Button>
+                                  {isOwner && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="border-amber-300 text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                                      onClick={() =>
+                                        void openCancelFinishDialog(r)
+                                      }
+                                    >
+                                      <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                                      Batalkan Selesai
+                                    </Button>
+                                  )}
+                                </>
                               )}
                               <Button
                                 size="sm"
@@ -746,6 +1271,13 @@ export default function TransaksiPage() {
               </TableBody>
             </Table>
           </div>
+          <TablePagination
+            currentPage={page}
+            totalItems={filtered.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </CardContent>
       </Card>
 
@@ -1081,6 +1613,165 @@ export default function TransaksiPage() {
         open={Boolean(notaPemesananId)}
         onOpenChange={(open) => !open && setNotaPemesananId(null)}
       />
+
+      {/* Modal Batalkan Selesai (Khusus Owner) */}
+      <Dialog
+        open={Boolean(cancelFinishTarget)}
+        onOpenChange={(open) => {
+          if (!open && !cancelingFinish) {
+            setCancelFinishTarget(null);
+            setCancelFinishBlocked(null);
+            setCancelFinishSummary(null);
+            setCancelFinishReason("");
+          }
+        }}
+      >
+        <DialogContent preventOutsideClose className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-700">
+              <RotateCcw className="h-4 w-4" />
+              Batalkan Status Selesai Transaksi
+            </DialogTitle>
+            <DialogDescription>
+              {cancelFinishTarget
+                ? `${cancelFinishTarget.kode_pemesanan} — ${cancelFinishTarget.nama_event || cancelFinishTarget.customer?.nama || "-"}`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          {cancelFinishChecking ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Memeriksa status pencairan pembagian hasil...</span>
+            </div>
+          ) : cancelFinishBlocked ? (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-red-200 bg-red-50/70 p-3 text-xs text-red-800 space-y-2">
+                <div className="flex items-start gap-2 font-semibold">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    Tidak dapat membatalkan status Selesai karena sudah ada item
+                    yang ditandai Dibayar:
+                  </span>
+                </div>
+                <ul className="list-disc pl-6 space-y-0.5">
+                  {cancelFinishBlocked.paidLabels.map((lbl, idx) => (
+                    <li key={idx}>{lbl}</li>
+                  ))}
+                </ul>
+                <p className="pt-1 text-red-700">
+                  Batalkan dulu status dibayar di halaman Detail Pembagian Hasil
+                  sebelum membatalkan status Selesai.
+                </p>
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCancelFinishTarget(null)}
+                >
+                  Tutup
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const targetPhId = cancelFinishBlocked.phId;
+                    setCancelFinishTarget(null);
+                    router.push(`/pembagian-hasil/${targetPhId}`);
+                  }}
+                >
+                  Buka Detail Pembagian Hasil
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <div className="space-y-4 text-sm">
+              <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                <p className="font-medium text-foreground">
+                  Dampak Pembatalan Status Selesai:
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
+                  <li>
+                    Status pemesanan kembali ke <strong>Berlangsung</strong>.
+                  </li>
+                  <li>
+                    Draf Pembagian Hasil &amp; mutasi Kas otomatis dari bagi
+                    hasil ({formatRupiah(cancelFinishSummary?.alokasiKas ?? 0)})
+                    akan dihapus.
+                  </li>
+                  <li>
+                    Tindakan ini tercatat permanen di{" "}
+                    <strong>Riwayat Aktivitas</strong>.
+                  </li>
+                </ul>
+              </div>
+
+              {(cancelFinishSummary?.linkedExpenseCount ?? 0) > 0 && (
+                <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 accent-amber-600"
+                    checked={cancelFinishDeleteExpenses}
+                    onChange={(e) =>
+                      setCancelFinishDeleteExpenses(e.target.checked)
+                    }
+                    disabled={cancelingFinish}
+                  />
+                  <span>
+                    <strong>
+                      Sekalian hapus catatan bensin &amp; parkir yang tertaut ke
+                      transaksi ini ({cancelFinishSummary?.linkedExpenseCount}{" "}
+                      item)
+                    </strong>
+                    <span className="block text-muted-foreground mt-0.5">
+                      Termasuk otomatis menghapus mutasi kas keluar terkait
+                      (jika transaksi sponsor Rp 0).
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="cancel-finish-reason">
+                  Alasan Pembatalan *
+                </Label>
+                <Textarea
+                  id="cancel-finish-reason"
+                  rows={3}
+                  placeholder="Contoh: Salah input bensin/parkir / lupa tambah diskon item..."
+                  value={cancelFinishReason}
+                  onChange={(e) => setCancelFinishReason(e.target.value)}
+                  disabled={cancelingFinish}
+                />
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={cancelingFinish}
+                  onClick={() => setCancelFinishTarget(null)}
+                >
+                  Tutup
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={
+                    cancelingFinish || cancelFinishReason.trim().length < 3
+                  }
+                  onClick={handleConfirmCancelFinish}
+                >
+                  {cancelingFinish && (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  )}
+                  Ya, Batalkan Selesai
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

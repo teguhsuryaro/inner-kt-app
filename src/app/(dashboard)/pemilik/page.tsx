@@ -293,7 +293,7 @@ export default function PemilikPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Pemilik &amp; Modal</h1>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Pemilik &amp; Modal</h1>
           <p className="text-sm text-muted-foreground">
             Pantau modal disetor, target pengembalian modal (ROI), dan riwayat setoran.
           </p>
@@ -382,7 +382,101 @@ export default function PemilikPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="overflow-x-auto">
+              {/* Mobile Card View */}
+              <div className="space-y-3 md:hidden">
+                {loading ? (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    Memuat data pemilik...
+                  </div>
+                ) : pemilikList.length === 0 ? (
+                  <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                    Belum ada data pemilik.
+                  </div>
+                ) : (
+                  pemilikList.map((p) => {
+                    const disetor = Number(p.total_modal_disetor || 0);
+                    const kembali = Number(p.total_modal_kembali || 0);
+                    const pct =
+                      disetor > 0
+                        ? Math.min(100, (kembali / disetor) * 100)
+                        : 0;
+                    return (
+                      <div
+                        key={`m-${p.id}`}
+                        className="rounded-xl border bg-card p-3.5 space-y-2.5 text-xs"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold">
+                            {p.nama_pemilik}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {p.profiles?.email ?? "Belum terhubung ke akun"}
+                            {p.kontak ? ` • ${p.kontak}` : ""}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 p-2">
+                          <div>
+                            <div className="text-[10px] text-muted-foreground">
+                              Modal Disetor
+                            </div>
+                            <div className="font-semibold tabular-nums">
+                              {formatRupiah(disetor)}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[10px] text-muted-foreground">
+                              Modal Kembali
+                            </div>
+                            <div className="font-semibold text-emerald-600 tabular-nums">
+                              {formatRupiah(kembali)}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-muted-foreground">
+                              Progress ROI
+                            </span>
+                            <span className="font-semibold">
+                              {formatPersentase(pct)}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full bg-primary transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                        {isOwner && (
+                          <div className="flex items-center gap-2 border-t pt-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => openTambahModal(p.id)}
+                            >
+                              <Coins className="mr-1 h-3 w-3" />
+                              Modal
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => openEditPemilik(p)}
+                            >
+                              <Pencil className="mr-1 h-3 w-3" />
+                              Edit
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -493,7 +587,43 @@ export default function PemilikPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="overflow-x-auto">
+              {/* Mobile Card View — Riwayat Setoran Modal */}
+              <div className="space-y-3 md:hidden">
+                {riwayatList.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-muted-foreground">
+                    Belum ada riwayat setoran modal.
+                  </p>
+                ) : (
+                  riwayatList.map((r) => (
+                    <div
+                      key={`mr-${r.id}`}
+                      className="rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold break-words">
+                            {r.pemilik?.nama_pemilik ?? "-"}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {formatTanggal(r.tanggal)} •{" "}
+                            {r.cabang?.nama_cabang ?? "Global / Semua Cabang"}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-bold tabular-nums text-emerald-700">
+                          {formatRupiah(r.nominal)}
+                        </span>
+                      </div>
+                      {r.keterangan && (
+                        <p className="border-t border-border/60 pt-2 text-[11px] text-muted-foreground break-words">
+                          {r.keterangan}
+                        </p>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -543,7 +673,7 @@ export default function PemilikPage() {
 
       {/* Dialog Tambah/Edit Pemilik */}
       <Dialog open={pemilikDialogOpen} onOpenChange={setPemilikDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent preventOutsideClose className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {editingPemilik ? "Edit Pemilik" : "Tambah Pemilik Baru"}
@@ -631,7 +761,7 @@ export default function PemilikPage() {
 
       {/* Dialog Tambah Setoran Modal */}
       <Dialog open={modalDialogOpen} onOpenChange={setModalDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent preventOutsideClose className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Tambah Setoran Modal</DialogTitle>
             <DialogDescription>
