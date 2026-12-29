@@ -221,20 +221,26 @@ export default function TransaksiPage() {
     return karyawanList.filter((k) => k.cabang_id === finishTarget.cabang_id);
   }, [karyawanList, finishTarget]);
 
-  const finishTarifPerHari = useMemo(() => {
-    if (!finishTarget) return 0;
-    return (finishTarget.pemesanan_item ?? []).reduce(
-      (sum, it) =>
-        sum + Number(it.jumlah_unit || 0) * Number(it.harga_satuan_dipakai || 0),
-      0
-    );
-  }, [finishTarget]);
-
   const lateDaysNum = Math.max(0, Math.floor(Number(lateDaysStr) || 0));
   const prevLateFee = Number(finishTarget?.biaya_keterlambatan || 0);
   const baseTotalBiaya = finishTarget
     ? Math.max(0, Number(finishTarget.total_biaya || 0) - prevLateFee)
     : 0;
+
+  const finishTarifPerHari = useMemo(() => {
+    if (!finishTarget) return 0;
+    const durasiAwal = Math.max(1, Number(finishTarget.durasi_hari || 1));
+    if (baseTotalBiaya > 0) {
+      return Math.round(baseTotalBiaya / durasiAwal);
+    }
+    // Fallback khusus transaksi Sponsor 100% (Rp 0) agar denda tetap memakai tarif sewa harian berlaku
+    return (finishTarget.pemesanan_item ?? []).reduce(
+      (sum, it) =>
+        sum + Number(it.jumlah_unit || 0) * Number(it.harga_satuan_dipakai || 0),
+      0
+    );
+  }, [finishTarget, baseTotalBiaya]);
+
   const computedLateFee = lateDaysNum * finishTarifPerHari;
   const effectiveTotalBiaya = baseTotalBiaya + computedLateFee;
   const effectiveSisaBayar = finishTarget
