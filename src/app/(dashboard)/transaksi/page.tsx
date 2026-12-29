@@ -464,7 +464,7 @@ export default function TransaksiPage() {
         metode_pembayaran: latePayMethod,
         tanggal_bayar: payIso,
         is_hangus: false,
-        catatan:
+        keterangan:
           lateDaysNum > 0
             ? `Pelunasan denda keterlambatan (+${lateDaysNum} hari)${lateNotes.trim() ? `: ${lateNotes.trim()}` : ""}`
             : "Pelunasan sisa tagihan saat penyelesaian transaksi",
