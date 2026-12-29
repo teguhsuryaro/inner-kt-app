@@ -21,6 +21,7 @@ import {
   Percent,
   Wallet,
   FileBarChart,
+  FileSignature,
   History,
   UserCog,
   LogOut,
@@ -87,6 +88,12 @@ const NAV_GROUPS: NavGroup[] = [
       { title: "Pemesanan", href: "/pemesanan", icon: CalendarCheck, allowedRoles: MANAGEMENT_ROLES },
       { title: "Pembayaran", href: "/pembayaran", icon: CreditCard, allowedRoles: MANAGEMENT_ROLES },
       { title: "Transaksi", href: "/transaksi", icon: ArrowLeftRight, allowedRoles: MANAGEMENT_ROLES },
+      {
+        title: "Template MoU",
+        href: "/mou",
+        icon: FileSignature,
+        allowedRoles: [USER_ROLES.OWNER],
+      },
     ],
   },
   {

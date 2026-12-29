@@ -164,6 +164,9 @@ export interface Pemesanan {
   link_mou: string | null;
   total_biaya: number;
   total_dibayar: number;
+  hari_terlambat?: number;
+  biaya_keterlambatan?: number;
+  catatan_keterlambatan?: string | null;
   status: StatusPemesanan;
   waktu_dp: string | null;
   alasan_gagal_atau_batal: string | null;
@@ -318,6 +321,81 @@ export interface KontenTodo {
   link_referensi: string | null;
   created_by: string | null;
   created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MouDokumen {
+  id: string;
+  nomor_mou: string;
+  pemesanan_id: string | null;
+  cabang_id: string | null;
+  tanggal_mou: string;
+  kota_mou: string;
+  pihak_pertama_nama: string;
+  pihak_pertama_jabatan: string;
+  pihak_pertama_alamat: string | null;
+  pihak_kedua_nama: string;
+  pihak_kedua_jabatan: string;
+  pihak_kedua_instansi: string;
+  pihak_kedua_kontak: string | null;
+  pihak_kedua_alamat: string | null;
+  nama_acara: string;
+  lokasi_acara: string | null;
+  tanggal_mulai: string;
+  tanggal_selesai: string;
+  daftar_unit_text: string;
+  nilai_kontraprestasi: number;
+  nominal_dibayar: number;
+  benefit_sponsor: string;
+  ketentuan_tambahan: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BentukInvestasiAset = "uang" | "barang" | "kombinasi";
+export type JenisJangkaWaktuAset = "berjangka" | "tanpa_jangka";
+export type StatusSuratKepemilikan =
+  | "aktif"
+  | "diperpanjang"
+  | "dialihkan"
+  | "berakhir";
+export type MekanismePenyelesaianAset =
+  | "pengembalian_unit"
+  | "buyback_nilai_wajar"
+  | "pengembalian_dana_khusus"
+  | "pengalihan_pihak_lain";
+
+export interface SuratKepemilikanAset {
+  id: string;
+  nomor_surat: string;
+  pemilik_id: string | null;
+  cabang_id: string | null;
+  status_surat: StatusSuratKepemilikan;
+  tanggal_surat: string;
+  kota_surat: string;
+  pihak_pertama_nama: string;
+  pihak_pertama_jabatan: string;
+  pihak_pertama_alamat: string | null;
+  pihak_kedua_nama: string;
+  pihak_kedua_nik: string | null;
+  pihak_kedua_kontak: string | null;
+  pihak_kedua_alamat: string | null;
+  pihak_kedua_rekening: string | null;
+  bentuk_investasi: BentukInvestasiAset;
+  nominal_uang: number;
+  rincian_barang: string | null;
+  estimasi_nilai_barang: number;
+  rincian_porsi_text: string;
+  jenis_jangka_waktu: JenisJangkaWaktuAset;
+  tanggal_mulai: string;
+  tanggal_berakhir: string | null;
+  batas_konfirmasi_hari: number;
+  mekanisme_penyelesaian: MekanismePenyelesaianAset;
+  keterangan_penyelesaian: string | null;
+  ketentuan_tambahan: string | null;
+  created_by: string | null;
   created_at: string;
   updated_at: string;
 }

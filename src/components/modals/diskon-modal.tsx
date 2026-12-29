@@ -231,10 +231,6 @@ export function DiskonModal({
       );
       return;
     }
-    if (jenisDiskon === "sponsor" && !linkMou.trim()) {
-      toast.error("Link MoU (Google Drive) wajib diisi untuk diskon Sponsor.");
-      return;
-    }
     if (!catatan.trim()) {
       toast.error(
         "Catatan wajib diisi sebagai keterangan pemberian diskon."
@@ -273,7 +269,7 @@ export function DiskonModal({
         subtotal_sebelum_diskon: subtotalAwal,
         jenis_diskon: jenisDiskon,
         nominal_diskon: nominalDiskon,
-        link_mou: jenisDiskon === "sponsor" ? linkMou.trim() : null,
+        link_mou: jenisDiskon === "sponsor" ? linkMou.trim() || null : null,
         total_biaya: totalSetelahDiskon,
         catatan: catatan.trim(),
       })
@@ -398,15 +394,14 @@ export function DiskonModal({
           {jenisDiskon === "sponsor" && (
             <div className="space-y-1.5 rounded-md border border-blue-500/30 bg-blue-500/5 p-3">
               <Label htmlFor="modal_link_mou">
-                Link MoU Sponsor (Google Drive) *
+                Link MoU Sponsor (Opsional — Google Drive)
               </Label>
               <Input
                 id="modal_link_mou"
                 type="url"
                 value={linkMou}
                 onChange={(e) => setLinkMou(e.target.value)}
-                placeholder="https://drive.google.com/..."
-                required
+                placeholder="https://drive.google.com/... (boleh dikosongkan dulu)"
               />
             </div>
           )}

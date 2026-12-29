@@ -41,7 +41,7 @@ import {
   hitungProporsiBensin,
   type ProdukRevenueInput,
 } from "@/lib/finance-utils";
-import type { Karyawan, Pemesanan } from "@/types/database";
+import type { Karyawan, MetodePembayaran, Pemesanan } from "@/types/database";
 import { NotaModal } from "@/components/modals/nota-modal";
 import { Button } from "@/components/ui/button";
 import { CopyCodeButton } from "@/components/ui/copy-code-button";
@@ -97,6 +97,8 @@ interface TransaksiRow extends Pemesanan {
   } | null;
   pemesanan_item?: Array<{
     produk_id: string;
+    jumlah_unit: number;
+    harga_satuan_dipakai: number;
     subtotal: number;
     produk?: { nama_produk: string } | null;
   }>;
@@ -123,9 +125,18 @@ export default function TransaksiPage() {
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [startTarget, setStartTarget] = useState<TransaksiRow | null>(null);
 
-  // Dialog konfirmasi selesai + input pengurang biaya (bensin/parkir)
+  // Dialog konfirmasi selesai + keterlambatan + input pengurang biaya (bensin/parkir)
   const [finishTarget, setFinishTarget] = useState<TransaksiRow | null>(null);
   const [existingExpenseTotal, setExistingExpenseTotal] = useState(0);
+  const [lateDaysStr, setLateDaysStr] = useState("0");
+  const [lateNotes, setLateNotes] = useState("");
+  const [payLateNow, setPayLateNow] = useState(true);
+  const [latePayMethod, setLatePayMethod] =
+    useState<MetodePembayaran>("transfer");
+  const [latePayDate, setLatePayDate] = useState(
+    new Date().toISOString().slice(0, 10)
+  );
+  const [savingLateOnly, setSavingLateOnly] = useState(false);
   const [bensinStr, setBensinStr] = useState("");
   const [bensinPenerimaId, setBensinPenerimaId] = useState("");
   const [parkirStr, setParkirStr] = useState("");
@@ -171,7 +182,7 @@ export default function TransaksiPage() {
     let query = supabase
       .from("pemesanan")
       .select(
-        "*, customer(nama, kontak), cabang(nama_cabang, persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, subtotal, produk(nama_produk)), pembagian_hasil(id)"
+        "*, customer(nama, kontak), cabang(nama_cabang, persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, jumlah_unit, harga_satuan_dipakai, subtotal, produk(nama_produk)), pembagian_hasil(id)"
       )
       .in("status", ["sudah_dp", "berlangsung", "selesai"])
       .order("tanggal_mulai", { ascending: false });
@@ -210,17 +221,47 @@ export default function TransaksiPage() {
     return karyawanList.filter((k) => k.cabang_id === finishTarget.cabang_id);
   }, [karyawanList, finishTarget]);
 
+  const finishTarifPerHari = useMemo(() => {
+    if (!finishTarget) return 0;
+    return (finishTarget.pemesanan_item ?? []).reduce(
+      (sum, it) =>
+        sum + Number(it.jumlah_unit || 0) * Number(it.harga_satuan_dipakai || 0),
+      0
+    );
+  }, [finishTarget]);
+
+  const lateDaysNum = Math.max(0, Math.floor(Number(lateDaysStr) || 0));
+  const prevLateFee = Number(finishTarget?.biaya_keterlambatan || 0);
+  const baseTotalBiaya = finishTarget
+    ? Math.max(0, Number(finishTarget.total_biaya || 0) - prevLateFee)
+    : 0;
+  const computedLateFee = lateDaysNum * finishTarifPerHari;
+  const effectiveTotalBiaya = baseTotalBiaya + computedLateFee;
+  const effectiveSisaBayar = finishTarget
+    ? Math.max(0, effectiveTotalBiaya - Number(finishTarget.total_dibayar || 0))
+    : 0;
+  const isLateChanged =
+    Boolean(finishTarget) &&
+    (lateDaysNum !== Number(finishTarget?.hari_terlambat || 0) ||
+      computedLateFee !== prevLateFee ||
+      lateNotes.trim() !== (finishTarget?.catatan_keterlambatan ?? ""));
+
   const bensinNum = Math.max(0, Number(bensinStr) || 0);
   const parkirNum = Math.max(0, Number(parkirStr) || 0);
   const totalPengurangBaru = bensinNum + parkirNum;
   const totalPengurangSemua = existingExpenseTotal + totalPengurangBaru;
-  const finishKotor = finishTarget ? Number(finishTarget.total_biaya || 0) : 0;
+  const finishKotor = effectiveTotalBiaya;
   const finishDasarBersih = Math.max(0, finishKotor - totalPengurangSemua);
   const finishPengurangMelebihi =
     finishKotor > 0 && totalPengurangSemua > finishKotor;
 
   async function openFinishDialog(row: TransaksiRow) {
     setFinishTarget(row);
+    setLateDaysStr(String(Number(row.hari_terlambat || 0)));
+    setLateNotes(row.catatan_keterlambatan ?? "");
+    setPayLateNow(true);
+    setLatePayMethod("transfer");
+    setLatePayDate(new Date().toISOString().slice(0, 10));
     setBensinStr("");
     setParkirStr("");
     setBiayaKet("");
@@ -246,13 +287,15 @@ export default function TransaksiPage() {
     );
     setExistingExpenseTotal(totalLinked);
 
-    // Validasi kepemilikan aset 100% untuk produk bernilai > 0
-    const activeItems = (row.pemesanan_item ?? []).filter(
-      (it) => Number(it.subtotal || 0) > 0
-    );
-    if (Number(row.total_biaya || 0) > 0 && activeItems.length > 0) {
+    // Validasi kepemilikan aset 100% untuk produk pada pesanan ini
+    const allItems = row.pemesanan_item ?? [];
+    const activeItems = allItems.filter((it) => Number(it.subtotal || 0) > 0);
+    const itemsToValidate = activeItems.length > 0 ? activeItems : allItems;
+    if (itemsToValidate.length > 0) {
       setCheckingOwnership(true);
-      const produkIds = Array.from(new Set(activeItems.map((i) => i.produk_id)));
+      const produkIds = Array.from(
+        new Set(itemsToValidate.map((i) => i.produk_id))
+      );
       const { data: ownData } = await supabase
         .from("kepemilikan_aset")
         .select("produk_id, persentase")
@@ -274,8 +317,8 @@ export default function TransaksiPage() {
         const totalPct = pctByProd.get(pid) ?? 0;
         if (totalPct < 99.99) {
           const nama =
-            activeItems.find((i) => i.produk_id === pid)?.produk?.nama_produk ??
-            "Produk";
+            itemsToValidate.find((i) => i.produk_id === pid)?.produk
+              ?.nama_produk ?? "Produk";
           missing.push(`${nama} (${totalPct.toFixed(0)}%)`);
         }
       }
@@ -317,19 +360,65 @@ export default function TransaksiPage() {
     await fetchTransaksi();
   }
 
+  async function handleSaveLateOnly() {
+    if (!finishTarget) return;
+    setSavingLateOnly(true);
+    const supabase = createClient();
+
+    const { error } = await supabase
+      .from("pemesanan")
+      .update({
+        hari_terlambat: lateDaysNum,
+        biaya_keterlambatan: computedLateFee,
+        catatan_keterlambatan: lateNotes.trim() || null,
+        total_biaya: effectiveTotalBiaya,
+      })
+      .eq("id", finishTarget.id);
+
+    setSavingLateOnly(false);
+    if (error) {
+      toast.error("Gagal menyimpan keterlambatan: " + error.message);
+      return;
+    }
+
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: finishTarget.cabang_id,
+      module: "transaksi",
+      action: "edit",
+      entityId: finishTarget.id,
+      entityLabel: finishTarget.kode_pemesanan,
+      summary: `Mencatat keterlambatan +${lateDaysNum} hari (${formatRupiah(computedLateFee)}) pada ${finishTarget.kode_pemesanan}`,
+      beforeData: {
+        hari_terlambat: Number(finishTarget.hari_terlambat || 0),
+        biaya_keterlambatan: prevLateFee,
+        total_biaya: Number(finishTarget.total_biaya || 0),
+      },
+      afterData: {
+        hari_terlambat: lateDaysNum,
+        biaya_keterlambatan: computedLateFee,
+        total_biaya: effectiveTotalBiaya,
+        catatan_keterlambatan: lateNotes.trim() || null,
+      },
+    });
+
+    toast.success(
+      `Keterlambatan (+${lateDaysNum} hari) tersimpan. Total tagihan diperbarui menjadi ${formatRupiah(effectiveTotalBiaya)}.`
+    );
+    setFinishTarget(null);
+    await fetchTransaksi();
+  }
+
   async function handleConfirmFinish() {
     if (!finishTarget) return;
-    const sisaFinish = Math.max(
-      0,
-      Number(finishTarget.total_biaya) - Number(finishTarget.total_dibayar)
-    );
-    if (Number(finishTarget.total_biaya) > 0 && sisaFinish > 0) {
+    const needSettleNow = effectiveSisaBayar > 0;
+    if (needSettleNow && !payLateNow) {
       toast.error(
-        `Transaksi belum lunas (kurang ${formatRupiah(sisaFinish)}). Lunasi dulu di menu Pembayaran sebelum menyelesaikan transaksi.`
+        `Transaksi belum lunas (kurang ${formatRupiah(effectiveSisaBayar)}). Centang pelunasan langsung atau klik "Simpan Keterlambatan (Tunda Selesai)".`
       );
       return;
     }
-    if (missingOwnershipProducts.length > 0) {
+    if (effectiveTotalBiaya > 0 && missingOwnershipProducts.length > 0) {
       toast.error(
         `Atur kepemilikan aset hingga 100% terlebih dahulu untuk: ${missingOwnershipProducts.join(", ")}`
       );
@@ -353,6 +442,35 @@ export default function TransaksiPage() {
     const effectiveFinishDate =
       tanggalSelesaiCatat || new Date().toISOString().slice(0, 10);
     const isSponsorZero = finishKotor === 0;
+
+    // 0. Jika ada sisa tagihan (termasuk denda keterlambatan) dan dicentang lunasi langsung
+    let nextTotalDibayar = Number(finishTarget.total_dibayar || 0);
+    if (needSettleNow && payLateNow) {
+      const payIso = latePayDate
+        ? new Date(`${latePayDate}T12:00:00`).toISOString()
+        : new Date().toISOString();
+      const { error: payErr } = await supabase.from("pembayaran").insert({
+        pemesanan_id: finishTarget.id,
+        cabang_id: finishTarget.cabang_id,
+        jenis_pembayaran: "pelunasan",
+        nominal: effectiveSisaBayar,
+        metode_pembayaran: latePayMethod,
+        tanggal_bayar: payIso,
+        is_hangus: false,
+        catatan:
+          lateDaysNum > 0
+            ? `Pelunasan denda keterlambatan (+${lateDaysNum} hari)${lateNotes.trim() ? `: ${lateNotes.trim()}` : ""}`
+            : "Pelunasan sisa tagihan saat penyelesaian transaksi",
+        created_by: userProfile?.id ?? null,
+      });
+
+      if (payErr) {
+        setFinishing(false);
+        toast.error("Gagal mencatat pelunasan keterlambatan: " + payErr.message);
+        return;
+      }
+      nextTotalDibayar += effectiveSisaBayar;
+    }
 
     // 1. Catat pengeluaran bensin transaksi (bila diisi) + alokasi proporsional produknya
     if (bensinNum > 0) {
@@ -469,10 +587,17 @@ export default function TransaksiPage() {
       }
     }
 
-    // 3. Tandai transaksi selesai
+    // 3. Tandai transaksi selesai & simpan info keterlambatan + total terbaru
     const { error: updErr } = await supabase
       .from("pemesanan")
-      .update({ status: "selesai" })
+      .update({
+        status: "selesai",
+        hari_terlambat: lateDaysNum,
+        biaya_keterlambatan: computedLateFee,
+        catatan_keterlambatan: lateNotes.trim() || null,
+        total_biaya: effectiveTotalBiaya,
+        total_dibayar: nextTotalDibayar,
+      })
       .eq("id", finishTarget.id);
 
     if (updErr) {
@@ -507,11 +632,17 @@ export default function TransaksiPage() {
       action: "status_change",
       entityId: finishTarget.id,
       entityLabel: finishTarget.kode_pemesanan,
-      summary: `Menyelesaikan transaksi ${finishTarget.kode_pemesanan} & menghitung pembagian hasil`,
+      summary:
+        lateDaysNum > 0
+          ? `Menyelesaikan transaksi ${finishTarget.kode_pemesanan} (terlambat +${lateDaysNum} hari, denda ${formatRupiah(computedLateFee)}) & menghitung pembagian hasil`
+          : `Menyelesaikan transaksi ${finishTarget.kode_pemesanan} & menghitung pembagian hasil`,
       beforeData: { status: "berlangsung" },
       afterData: {
         status: "selesai",
         tanggal_selesai_catat: effectiveFinishDate,
+        hari_terlambat: lateDaysNum,
+        biaya_keterlambatan: computedLateFee,
+        total_biaya: effectiveTotalBiaya,
         bensin: bensinNum,
         parkir: parkirNum,
       },
@@ -1096,6 +1227,16 @@ export default function TransaksiPage() {
                                   ASAL_PEMESANAN.DATANG_LANGSUNG
                               ]}
                             </Badge>
+                            {Number(r.hari_terlambat || 0) > 0 && (
+                              <Badge
+                                variant="outline"
+                                className="border-amber-300 bg-amber-50 text-[10px] text-amber-800"
+                              >
+                                Telat +{r.hari_terlambat} hr (
+                                {formatRupiah(Number(r.biaya_keterlambatan || 0))}
+                                )
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell className="text-xs">
@@ -1284,9 +1425,9 @@ export default function TransaksiPage() {
       {/* Dialog Konfirmasi Selesaikan Penyewaan */}
       <Dialog
         open={Boolean(finishTarget)}
-        onOpenChange={(open) => !open && setFinishTarget(null)}
+        onOpenChange={(open) => !open && !finishing && !savingLateOnly && setFinishTarget(null)}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent preventOutsideClose className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Konfirmasi Penyelesaian Penyewaan</DialogTitle>
             <DialogDescription>
@@ -1294,66 +1435,184 @@ export default function TransaksiPage() {
               <strong className="font-mono">
                 {finishTarget?.kode_pemesanan}
               </strong>{" "}
-              telah kembali dalam kondisi baik.
+              telah kembali. Isi keterlambatan (bila ada) sebelum menyelesaikan.
             </DialogDescription>
           </DialogHeader>
 
           {finishTarget && (
             <div className="space-y-4">
-              <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
+              {/* Ringkasan Tagihan & Durasi */}
+              <div className="space-y-1.5 rounded-xl border bg-muted/35 p-3 text-xs sm:text-sm">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">
-                    Pendapatan Kotor Sewa:
+                  <span className="text-muted-foreground">Durasi Sewa:</span>
+                  <span className="font-semibold tabular-nums">
+                    {finishTarget.durasi_hari} hari
+                    {lateDaysNum > 0 && (
+                      <span className="ml-1 text-amber-700">
+                        (+{lateDaysNum} hr telat ={" "}
+                        {Number(finishTarget.durasi_hari || 0) + lateDaysNum} hari)
+                      </span>
+                    )}
                   </span>
-                  <span className="font-semibold">
-                    {formatRupiah(finishTarget.total_biaya)}
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Biaya Sewa Awal:</span>
+                  <span className="font-medium tabular-nums">
+                    {formatRupiah(baseTotalBiaya)}
+                  </span>
+                </div>
+                {computedLateFee > 0 && (
+                  <div className="flex justify-between text-amber-800">
+                    <span>
+                      Denda Keterlambatan (+{lateDaysNum} hr &times;{" "}
+                      {formatRupiah(finishTarifPerHari)}):
+                    </span>
+                    <span className="font-semibold tabular-nums">
+                      +{formatRupiah(computedLateFee)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-border/60 pt-1.5 font-semibold">
+                  <span>Total Tagihan Aktual:</span>
+                  <span className="tabular-nums">
+                    {formatRupiah(effectiveTotalBiaya)}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Total Terbayar:</span>
-                  <span className="font-semibold text-emerald-600">
+                  <span className="font-semibold tabular-nums text-emerald-700">
                     {formatRupiah(finishTarget.total_dibayar)}
                   </span>
                 </div>
+                {effectiveSisaBayar > 0 && (
+                  <div className="flex justify-between text-rose-700 font-semibold">
+                    <span>Sisa Belum Dibayar:</span>
+                    <span className="tabular-nums">
+                      {formatRupiah(effectiveSisaBayar)}
+                    </span>
+                  </div>
+                )}
                 {existingExpenseTotal > 0 && (
-                  <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
+                  <div className="flex justify-between text-xs text-amber-700">
                     <span>Biaya Sudah Tertaut di Pengeluaran:</span>
-                    <span className="font-semibold">
+                    <span className="font-semibold tabular-nums">
                       &minus;{formatRupiah(existingExpenseTotal)}
                     </span>
                   </div>
                 )}
                 {finishTarget.jaminan && (
-                  <div className="flex justify-between border-t pt-2">
+                  <div className="flex justify-between border-t border-border/60 pt-1.5 text-xs">
                     <span className="text-muted-foreground">
                       Jaminan (untuk dikembalikan):
                     </span>
                     <span className="font-semibold">{finishTarget.jaminan}</span>
                   </div>
                 )}
-                {Number(finishTarget.total_biaya) > 0 &&
-                  Number(finishTarget.total_dibayar) <
-                    Number(finishTarget.total_biaya) && (
-                    <p className="pt-1 text-xs font-medium text-destructive">
-                      Pembayaran belum lunas (kurang{" "}
-                      {formatRupiah(
-                        Math.max(
-                          0,
-                          Number(finishTarget.total_biaya) -
-                            Number(finishTarget.total_dibayar)
-                        )
-                      )}
-                      ). Transaksi wajib dilunasi terlebih dahulu di menu
-                      Pembayaran sebelum diselesaikan &amp; dihitung bagi hasil.
-                    </p>
-                  )}
               </div>
 
-              {!(
-                Number(finishTarget.total_biaya) > 0 &&
-                Number(finishTarget.total_dibayar) <
-                  Number(finishTarget.total_biaya)
-              ) && (
+              {/* Blok Keterlambatan Pengembalian (Fix per Hari) */}
+              <div className="space-y-3 rounded-xl border border-amber-200/80 bg-amber-50/35 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-950">
+                    Keterlambatan Pengembalian (Opsional)
+                  </span>
+                  <span className="text-[11px] text-amber-800 tabular-nums">
+                    Tarif fix: {formatRupiah(finishTarifPerHari)}/hari
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="finish_late_days" className="text-xs">
+                      Tambah Hari Terlambat
+                    </Label>
+                    <Input
+                      id="finish_late_days"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={60}
+                      value={lateDaysStr}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setLateDaysStr(e.target.value)}
+                      className="bg-card"
+                    />
+                  </div>
+                  {lateDaysNum > 0 && (
+                    <div className="space-y-1">
+                      <Label htmlFor="finish_late_note" className="text-xs">
+                        Catatan Keterlambatan (Opsional)
+                      </Label>
+                      <Input
+                        id="finish_late_note"
+                        placeholder="Misal: Kembali H+1 sore"
+                        value={lateNotes}
+                        onChange={(e) => setLateNotes(e.target.value)}
+                        className="bg-card"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {effectiveSisaBayar > 0 && (
+                  <div className="space-y-2.5 rounded-lg border border-border bg-card p-2.5">
+                    <label className="flex items-start gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 h-4 w-4 rounded border-input"
+                        checked={payLateNow}
+                        onChange={(e) => setPayLateNow(e.target.checked)}
+                      />
+                      <span>
+                        <strong>
+                          Catat pelunasan {formatRupiah(effectiveSisaBayar)}{" "}
+                          sekarang
+                        </strong>{" "}
+                        agar transaksi langsung lunas &amp; selesai.
+                      </span>
+                    </label>
+
+                    {payLateNow && (
+                      <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Metode Bayar</Label>
+                          <Select
+                            value={latePayMethod}
+                            items={[
+                              { value: "transfer", label: "Transfer" },
+                              { value: "tunai", label: "Tunai" },
+                              { value: "qris", label: "QRIS" },
+                            ]}
+                            onValueChange={(v) =>
+                              v && setLatePayMethod(v as MetodePembayaran)
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="transfer">Transfer</SelectItem>
+                              <SelectItem value="tunai">Tunai</SelectItem>
+                              <SelectItem value="qris">QRIS</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Tanggal Bayar</Label>
+                          <Input
+                            type="date"
+                            className="h-8 text-xs"
+                            value={latePayDate}
+                            onChange={(e) => setLatePayDate(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {(effectiveSisaBayar === 0 || payLateNow) && (
                 <div className="space-y-1.5">
                   <Label htmlFor="finish_tanggal" className="text-xs">
                     Tanggal Selesai / Pencatatan Transaksi
@@ -1365,43 +1624,40 @@ export default function TransaksiPage() {
                     onChange={(e) => setTanggalSelesaiCatat(e.target.value)}
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Dipakai sebagai tanggal pembagian hasil, kas 5%, dan biaya
-                    bensin/parkir (mendukung pencatatan transaksi masa lampau).
+                    Dipakai sebagai tanggal pembagian hasil, kas, dan biaya
+                    bensin/parkir.
                   </p>
                 </div>
               )}
 
-              {missingOwnershipProducts.length > 0 && (
-                <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
-                  <p className="font-semibold">
-                    Kepemilikan Aset Belum Lengkap (Wajib 100%)
-                  </p>
-                  <p>
-                    Produk berikut belum diatur kepemilikannya hingga 100%:{" "}
-                    <strong>{missingOwnershipProducts.join(", ")}</strong>. Atur
-                    dulu agar dividen pemilik tidak kosong.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={() => {
-                      setFinishTarget(null);
-                      router.push("/kepemilikan-aset");
-                    }}
-                  >
-                    Buka Kepemilikan Aset
-                  </Button>
-                </div>
-              )}
+              {effectiveTotalBiaya > 0 &&
+                missingOwnershipProducts.length > 0 && (
+                  <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+                    <p className="font-semibold">
+                      Kepemilikan Aset Belum Lengkap (Wajib 100%)
+                    </p>
+                    <p>
+                      Produk berikut belum diatur kepemilikannya hingga 100%:{" "}
+                      <strong>{missingOwnershipProducts.join(", ")}</strong>.
+                      Atur dulu agar dividen pemilik tidak kosong.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        setFinishTarget(null);
+                        router.push("/kepemilikan-aset");
+                      }}
+                    >
+                      Buka Kepemilikan Aset
+                    </Button>
+                  </div>
+                )}
 
-              {!(
-                Number(finishTarget.total_biaya) > 0 &&
-                Number(finishTarget.total_dibayar) <
-                  Number(finishTarget.total_biaya)
-              ) && (
-                  <div className="space-y-3 rounded-md border p-3">
+              {(effectiveSisaBayar === 0 || payLateNow) && (
+                <div className="space-y-3 rounded-xl border p-3">
                     <div className="flex items-center gap-1.5 text-xs font-semibold">
                       <Fuel className="h-3.5 w-3.5 text-primary" />
                       {finishKotor > 0
@@ -1545,18 +1801,29 @@ export default function TransaksiPage() {
             </div>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-2">
             <Button
               type="button"
               variant="outline"
+              disabled={finishing || savingLateOnly}
               onClick={() => setFinishTarget(null)}
             >
               Batal
             </Button>
-            {finishTarget &&
-            Number(finishTarget.total_biaya) > 0 &&
-            Number(finishTarget.total_dibayar) <
-              Number(finishTarget.total_biaya) ? (
+            {finishTarget && effectiveSisaBayar > 0 && isLateChanged && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={finishing || savingLateOnly}
+                onClick={handleSaveLateOnly}
+              >
+                {savingLateOnly && (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                )}
+                Simpan Keterlambatan (Tunda Selesai)
+              </Button>
+            )}
+            {finishTarget && effectiveSisaBayar > 0 && !payLateNow ? (
               <Button
                 type="button"
                 onClick={() => {
@@ -1572,15 +1839,19 @@ export default function TransaksiPage() {
                 onClick={handleConfirmFinish}
                 disabled={
                   finishing ||
+                  savingLateOnly ||
                   checkingOwnership ||
                   finishPengurangMelebihi ||
-                  missingOwnershipProducts.length > 0
+                  (effectiveTotalBiaya > 0 &&
+                    missingOwnershipProducts.length > 0)
                 }
               >
                 {finishing && (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                 )}
-                Selesaikan &amp; Hitung Bagi Hasil
+                {effectiveSisaBayar > 0 && payLateNow
+                  ? "Lunasi & Selesaikan"
+                  : "Selesaikan & Hitung Bagi Hasil"}
               </Button>
             )}
           </DialogFooter>

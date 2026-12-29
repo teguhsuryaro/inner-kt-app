@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
+  FileText,
   Loader2,
   PieChart,
   Save,
@@ -34,6 +35,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SuratKepemilikanPanel } from "@/components/kepemilikan/surat-kepemilikan-panel";
 
 const BAR_COLORS = [
   "bg-blue-500",
@@ -56,6 +59,7 @@ export default function KepemilikanAsetPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<string>("komposisi");
 
   const fetchInitial = useCallback(async () => {
     setLoading(true);
@@ -174,10 +178,29 @@ export default function KepemilikanAsetPage() {
         </h1>
         <p className="text-xs sm:text-sm text-muted-foreground">
           Atur persentase kepemilikan setiap pemilik per produk untuk distribusi
-          dividen 50%.
+          dividen 50% serta kelola surat keterangan kepemilikan aset resmi.
         </p>
       </div>
 
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v ?? "komposisi")}
+        className="space-y-4"
+      >
+        {isOwner && (
+          <TabsList>
+            <TabsTrigger value="komposisi" className="gap-1.5">
+              <PieChart className="h-3.5 w-3.5" />
+              Komposisi Aset
+            </TabsTrigger>
+            <TabsTrigger value="surat" className="gap-1.5">
+              <FileText className="h-3.5 w-3.5" />
+              Surat Kepemilikan
+            </TabsTrigger>
+          </TabsList>
+        )}
+
+        <TabsContent value="komposisi" className="mt-0">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -360,6 +383,14 @@ export default function KepemilikanAsetPage() {
           )}
         </CardContent>
       </Card>
+        </TabsContent>
+
+        {isOwner && (
+          <TabsContent value="surat" className="mt-0">
+            <SuratKepemilikanPanel pemilikList={pemilikList} />
+          </TabsContent>
+        )}
+      </Tabs>
 
       <ConfirmDialog
         open={confirmOpen}

@@ -90,3 +90,13 @@ export const ASAL_PEMESANAN_LABEL: Record<AsalPemesanan, string> = {
   prospek: "Dari Prospek (Ditawari)",
   datang_langsung: "Datang Langsung",
 };
+
+export const NOTA_POLICY_URL = "https://kanaltiga.id/kebijakan-dan-ketentuan";
+
+export const NOTA_TERMS_NOTES: string[] = [
+  "Keterlambatan pengembalian unit dikenakan denda sesuai tarif sewa harian yang berlaku (dihitung per hari keterlambatan).",
+  "Kerusakan unit akibat kelalaian penggunaan penyewa menjadi tanggung jawab penyewa sesuai estimasi biaya perbaikan atau penggantian suku cadang.",
+  "Kehilangan unit atau kelengkapan (baterai, antena, charger, earphone, dsb.) wajib diganti sesuai nilai aset unit yang berlaku.",
+  "Penyewa wajib memeriksa kelengkapan dan fungsi seluruh unit pada saat serah terima barang bersama tim Kanal Tiga.",
+  "Pembatalan pesanan setelah DP dibayarkan menyebabkan uang DP hangus dan tidak dapat dikembalikan.",
+];

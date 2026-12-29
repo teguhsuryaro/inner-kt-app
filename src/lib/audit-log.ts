@@ -8,7 +8,9 @@ export type AuditModule =
   | "pembagian_hasil"
   | "pengeluaran"
   | "kas"
-  | "master";
+  | "master"
+  | "mou"
+  | "kepemilikan_aset";
 
 export type AuditAction =
   | "create"
@@ -26,6 +28,8 @@ export const AUDIT_MODULE_LABEL: Record<AuditModule, string> = {
   pengeluaran: "Pengeluaran",
   kas: "Kas",
   master: "Master Data",
+  mou: "MoU Sponsor",
+  kepemilikan_aset: "Surat Kepemilikan Aset",
 };
 
 export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {

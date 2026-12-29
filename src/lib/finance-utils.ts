@@ -100,7 +100,7 @@ export async function generatePembagianHasil(
   const { data: pemesanan, error: pErr } = await supabase
     .from("pemesanan")
     .select(
-      "id, kode_pemesanan, cabang_id, tanggal_selesai, total_biaya, cabang(persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, subtotal)"
+      "id, kode_pemesanan, cabang_id, tanggal_selesai, total_biaya, cabang(persen_gaji, persen_dividen, persen_kas), pemesanan_item(produk_id, jumlah_unit, harga_satuan_dipakai, subtotal)"
     )
     .eq("id", pemesananId)
     .single();
@@ -242,16 +242,32 @@ export async function generatePembagianHasil(
     if (gajiErr) throw new Error(gajiErr.message);
   }
 
-  // 2. Detail Dividen Pemilik (proporsional setelah diskon per item produk)
+  // 2. Detail Dividen Pemilik (proporsional setelah diskon per item produk; fallback ke tarif harian bila sponsor 100% terkena denda keterlambatan)
   const items =
     (pemesanan.pemesanan_item as Array<{
       produk_id: string;
+      jumlah_unit?: number;
+      harga_satuan_dipakai?: number;
       subtotal: number;
     }>) ?? [];
 
   if (items.length > 0 && alokasiDividen50 > 0) {
-    const totalItemSubtotal = items.reduce(
+    const rawSubtotalSum = items.reduce(
       (sum, i) => sum + Number(i.subtotal || 0),
+      0
+    );
+    const useDailyRateFallback = rawSubtotalSum <= 0;
+    const getItemWeight = (it: {
+      jumlah_unit?: number;
+      harga_satuan_dipakai?: number;
+      subtotal: number;
+    }) =>
+      useDailyRateFallback
+        ? Number(it.jumlah_unit || 0) * Number(it.harga_satuan_dipakai || 0)
+        : Number(it.subtotal || 0);
+
+    const totalItemSubtotal = items.reduce(
+      (sum, i) => sum + getItemWeight(i),
       0
     );
     const produkIds = Array.from(new Set(items.map((i) => i.produk_id)));
@@ -271,7 +287,7 @@ export async function generatePembagianHasil(
     }> = [];
 
     const activeItemIndices = items
-      .map((it, idx) => (Number(it.subtotal || 0) > 0 ? idx : -1))
+      .map((it, idx) => (getItemWeight(it) > 0 ? idx : -1))
       .filter((i) => i >= 0);
     const lastActiveItemIdx =
       activeItemIndices.length > 0
@@ -281,7 +297,7 @@ export async function generatePembagianHasil(
     let allocatedDividenTotal = 0;
     for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
       const item = items[itemIdx];
-      const itemSub = Number(item.subtotal || 0);
+      const itemSub = getItemWeight(item);
 
       let itemDividenPool = 0;
       if (itemSub > 0 && totalItemSubtotal > 0) {

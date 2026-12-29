@@ -669,10 +669,6 @@ function PemesananContent() {
         );
         return;
       }
-      if (jenisDiskon === "sponsor" && !linkMou.trim()) {
-        toast.error("Link MoU (Google Drive) wajib diisi untuk diskon Sponsor.");
-        return;
-      }
       if (!catatan.trim()) {
         toast.error(
           "Catatan wajib diisi sebagai keterangan pemberian diskon."
@@ -736,7 +732,10 @@ function PemesananContent() {
         subtotal_sebelum_diskon: subtotalDraft,
         jenis_diskon: useDiskon ? jenisDiskon : null,
         nominal_diskon: useDiskon ? nominalDiskonDraft : 0,
-        link_mou: useDiskon && jenisDiskon === "sponsor" ? linkMou.trim() : null,
+        link_mou:
+          useDiskon && jenisDiskon === "sponsor"
+            ? linkMou.trim() || null
+            : null,
         total_biaya: totalBiayaDraft,
         total_dibayar: 0,
         status: "menunggu_dp",
@@ -2398,16 +2397,18 @@ function PemesananContent() {
                   {jenisDiskon === "sponsor" && (
                     <div className="space-y-1.5">
                       <Label htmlFor="link_mou_draft">
-                        Link MoU Sponsor (Google Drive) *
+                        Link MoU Sponsor (Opsional — Google Drive)
                       </Label>
                       <Input
                         id="link_mou_draft"
                         type="url"
                         value={linkMou}
                         onChange={(e) => setLinkMou(e.target.value)}
-                        placeholder="https://drive.google.com/..."
-                        required={useDiskon && jenisDiskon === "sponsor"}
+                        placeholder="https://drive.google.com/... (boleh dikosongkan dulu)"
                       />
+                      <p className="text-[11px] text-muted-foreground">
+                        Boleh dikosongkan jika MoU akan dibuat lewat menu Template MoU dan ditempelkan nanti setelah ditandatangani.
+                      </p>
                     </div>
                   )}
                 </div>

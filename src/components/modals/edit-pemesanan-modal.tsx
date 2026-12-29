@@ -380,11 +380,6 @@ export function EditPemesananModal({
       return;
     }
 
-    if (isMenungguDp && useDiskon && jenisDiskon === "sponsor" && !linkMou.trim()) {
-      toast.error("Link MoU Sponsor wajib diisi untuk diskon jenis Sponsor.");
-      return;
-    }
-
     setSaving(true);
     const supabase = createClient();
     const newStartIso = startDate.toISOString();
@@ -451,7 +446,9 @@ export function EditPemesananModal({
         updatePayload.kategori_tarif = kategoriTarif;
         updatePayload.jenis_diskon = useDiskon ? jenisDiskon : null;
         updatePayload.link_mou =
-          useDiskon && jenisDiskon === "sponsor" ? linkMou.trim() : null;
+          useDiskon && jenisDiskon === "sponsor"
+            ? linkMou.trim() || null
+            : null;
       }
 
       const { error: updErr } = await supabase
@@ -964,11 +961,11 @@ export function EditPemesananModal({
 
                   {jenisDiskon === "sponsor" && (
                     <div className="space-y-1">
-                      <Label>Link MoU Sponsor *</Label>
+                      <Label>Link MoU Sponsor (Opsional)</Label>
                       <Input
                         value={linkMou}
                         onChange={(e) => setLinkMou(e.target.value)}
-                        placeholder="https://drive.google.com/..."
+                        placeholder="https://drive.google.com/... (opsional)"
                       />
                     </div>
                   )}

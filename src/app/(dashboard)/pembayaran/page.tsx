@@ -1102,7 +1102,12 @@ function PembayaranContent() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          {formatRupiah(b.total_biaya)}
+                          <div>{formatRupiah(b.total_biaya)}</div>
+                          {Number(b.hari_terlambat || 0) > 0 && (
+                            <div className="text-[10px] font-medium text-amber-800">
+                              Termasuk telat +{b.hari_terlambat} hr
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="text-right text-emerald-600">
                           {formatRupiah(b.total_dibayar)}

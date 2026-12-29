@@ -36,6 +36,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileText,
   List,
   Loader2,
   MapPin,
@@ -64,6 +65,7 @@ import {
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StockAvailabilityCalendar } from "@/components/kalender/stock-availability-calendar";
+import { NotaModal } from "@/components/modals/nota-modal";
 
 interface KalenderBookingRow {
   id: string;
@@ -239,6 +241,7 @@ function KalenderPageContent() {
 
   const [bookings, setBookings] = useState<KalenderBookingRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [notaPemesananId, setNotaPemesananId] = useState<string | null>(null);
 
   const fetchSchedules = useCallback(async () => {
     setLoading(true);
@@ -1065,53 +1068,63 @@ function KalenderPageContent() {
                       </p>
                     )}
 
-                    {/* Aksi Laporan Logistik 1-Klik ke WA & Link Transaksi */}
-                    {(!isDone || !isKaryawan) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-                        {!isDone ? (
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-7 border-emerald-300/80 bg-emerald-50/70 px-2.5 text-[11px] text-emerald-800 hover:bg-emerald-100/75 hover:text-emerald-900"
-                              onClick={() =>
-                                openWhatsAppShare(
-                                  buildLogisticsReportWaMessage(
-                                    item,
-                                    userProfile?.nama_lengkap || "Tim Logistik"
-                                  )
+                    {/* Aksi Laporan Logistik 1-Klik ke WA, Download Nota Real-Time, & Link Transaksi */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                      {!isDone ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 border-emerald-300/80 bg-emerald-50/70 px-2.5 text-[11px] text-emerald-800 hover:bg-emerald-100/75 hover:text-emerald-900"
+                            onClick={() =>
+                              openWhatsAppShare(
+                                buildLogisticsReportWaMessage(
+                                  item,
+                                  userProfile?.nama_lengkap || "Tim Logistik"
                                 )
-                              }
-                            >
-                              <MessageCircle className="mr-1 h-3 w-3" />
-                              {isAntar
-                                ? "Lapor Sudah Diserahkan"
-                                : "Lapor Sudah Dikembalikan"}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="outline"
-                              className="h-7 w-7 shrink-0"
-                              title="Salin teks laporan"
-                              onClick={() =>
-                                void handleCopyText(
-                                  buildLogisticsReportWaMessage(
-                                    item,
-                                    userProfile?.nama_lengkap || "Tim Logistik"
-                                  ),
-                                  "Teks laporan logistik disalin."
-                                )
-                              }
-                            >
-                              <Copy className="h-3 w-3" />
-                            </Button>
-                          </div>
-                        ) : (
-                          <span />
-                        )}
+                              )
+                            }
+                          >
+                            <MessageCircle className="mr-1 h-3 w-3" />
+                            {isAntar
+                              ? "Lapor Sudah Diserahkan"
+                              : "Lapor Sudah Dikembalikan"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="outline"
+                            className="h-7 w-7 shrink-0"
+                            title="Salin teks laporan"
+                            onClick={() =>
+                              void handleCopyText(
+                                buildLogisticsReportWaMessage(
+                                  item,
+                                  userProfile?.nama_lengkap || "Tim Logistik"
+                                ),
+                                "Teks laporan logistik disalin."
+                              )
+                            }
+                          >
+                            <Copy className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      ) : (
+                        <span />
+                      )}
 
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-[11px]"
+                          onClick={() => setNotaPemesananId(b.id)}
+                        >
+                          <FileText className="mr-1 h-3 w-3" />
+                          Nota
+                        </Button>
                         {!isKaryawan && (
                           <Button
                             type="button"
@@ -1120,12 +1133,12 @@ function KalenderPageContent() {
                             className="h-7 px-2 text-xs"
                             onClick={() => router.push("/transaksi")}
                           >
-                            Buka di Transaksi
+                            Transaksi
                             <ExternalLink className="ml-1 h-3 w-3" />
                           </Button>
                         )}
                       </div>
-                    )}
+                    </div>
                   </div>
                 );
               })
@@ -1135,6 +1148,15 @@ function KalenderPageContent() {
       </div>
         </TabsContent>
       </Tabs>
+
+      {/* Modal Pratinjau & Unduh Nota Real-Time (Semua Role) */}
+      <NotaModal
+        pemesananId={notaPemesananId}
+        open={Boolean(notaPemesananId)}
+        onOpenChange={(open) => {
+          if (!open) setNotaPemesananId(null);
+        }}
+      />
     </div>
   );
 }
