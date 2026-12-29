@@ -528,7 +528,7 @@ export async function downloadMouPdf(mou: MouPdfPayload): Promise<void> {
   // PASAL 6
   writePasalHeader("Pasal 6", "Penutup");
   writeParagraph(
-    "Demikian Surat Perjanjian Kerja Sama (MoU) ini dibuat dengan penuh kesadaran dan itikad baik tanpa adanya paksaan dari pihak mana pun, dibuat dalam rangkap 2 (dua) yang masing-masing mempunyai kekuatan hukum yang sama serta berlaku sejak tanggal ditandatangani oleh Para Pihak.",
+    "Demikian Surat Perjanjian Kerja Sama (MoU) ini dibuat dengan penuh kesadaran dan itikad baik tanpa adanya paksaan dari pihak mana pun, serta berlaku sejak tanggal ditandatangani oleh Para Pihak dengan masing-masing pihak memperoleh salinan dokumen cetak maupun elektronik yang memiliki kekuatan hukum yang sama.",
     { justify: true, gapAfter: 8 }
   );
 
