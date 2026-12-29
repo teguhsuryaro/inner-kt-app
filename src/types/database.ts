@@ -105,6 +105,7 @@ export interface StokCabang {
 
 export interface KepemilikanAset {
   id: string;
+  cabang_id: string;
   produk_id: string;
   pemilik_id: string;
   persentase: number;

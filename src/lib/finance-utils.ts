@@ -274,6 +274,7 @@ export async function generatePembagianHasil(
     const { data: ownerships } = await supabase
       .from("kepemilikan_aset")
       .select("produk_id, pemilik_id, persentase")
+      .eq("cabang_id", pemesanan.cabang_id)
       .in("produk_id", produkIds);
 
     const dividenRows: Array<{

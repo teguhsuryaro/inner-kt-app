@@ -14,6 +14,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useBranch } from "@/contexts/branch-context";
 import { USER_ROLES } from "@/lib/constants";
 import { formatPersentase } from "@/lib/formatters";
+import { logActivity } from "@/lib/audit-log";
 import type { KepemilikanAset, Pemilik, Produk } from "@/types/database";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,17 +50,28 @@ const BAR_COLORS = [
 ];
 
 export default function KepemilikanAsetPage() {
-  const { userProfile } = useBranch();
+  const { userProfile, branches, selectedBranchId, isLockedToBranch } =
+    useBranch();
   const isOwner = userProfile?.role === USER_ROLES.OWNER;
 
   const [produkList, setProdukList] = useState<Produk[]>([]);
   const [pemilikList, setPemilikList] = useState<Pemilik[]>([]);
+  const [selectedCabangId, setSelectedCabangId] = useState<string>("");
   const [selectedProdukId, setSelectedProdukId] = useState<string>("");
   const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("komposisi");
+
+  // Sinkronkan cabang terpilih dengan filter cabang global
+  useEffect(() => {
+    if (selectedBranchId !== "all") {
+      setSelectedCabangId(selectedBranchId);
+    } else if (branches.length > 0 && !selectedCabangId) {
+      setSelectedCabangId(branches[0].id);
+    }
+  }, [selectedBranchId, branches, selectedCabangId]);
 
   const fetchInitial = useCallback(async () => {
     setLoading(true);
@@ -96,12 +108,13 @@ export default function KepemilikanAsetPage() {
   }, [fetchInitial]);
 
   const fetchOwnership = useCallback(
-    async (produkId: string) => {
-      if (!produkId) return;
+    async (cabangId: string, produkId: string) => {
+      if (!cabangId || !produkId) return;
       const supabase = createClient();
       const { data, error } = await supabase
         .from("kepemilikan_aset")
         .select("*")
+        .eq("cabang_id", cabangId)
         .eq("produk_id", produkId);
 
       if (error) {
@@ -122,10 +135,10 @@ export default function KepemilikanAsetPage() {
   );
 
   useEffect(() => {
-    if (selectedProdukId && pemilikList.length > 0) {
-      fetchOwnership(selectedProdukId);
+    if (selectedCabangId && selectedProdukId && pemilikList.length > 0) {
+      fetchOwnership(selectedCabangId, selectedProdukId);
     }
-  }, [selectedProdukId, pemilikList, fetchOwnership]);
+  }, [selectedCabangId, selectedProdukId, pemilikList, fetchOwnership]);
 
   const totalPersentase = useMemo(
     () =>
@@ -140,8 +153,10 @@ export default function KepemilikanAsetPage() {
     pemilikList.length > 0 && Math.abs(totalPersentase - 100) < 0.01;
 
   async function handleSave() {
-    if (!selectedProdukId || !isTotalValid) {
-      toast.error("Total persentase kepemilikan wajib tepat 100%.");
+    if (!selectedCabangId || !selectedProdukId || !isTotalValid) {
+      toast.error(
+        "Pilih cabang & produk, serta pastikan total persentase kepemilikan tepat 100%."
+      );
       return;
     }
 
@@ -149,6 +164,7 @@ export default function KepemilikanAsetPage() {
     const supabase = createClient();
 
     const rows = pemilikList.map((pm) => ({
+      cabang_id: selectedCabangId,
       produk_id: selectedProdukId,
       pemilik_id: pm.id,
       persentase: Number(allocations[pm.id]) || 0,
@@ -157,7 +173,7 @@ export default function KepemilikanAsetPage() {
 
     const { error } = await supabase
       .from("kepemilikan_aset")
-      .upsert(rows, { onConflict: "produk_id,pemilik_id" });
+      .upsert(rows, { onConflict: "cabang_id,produk_id,pemilik_id" });
 
     setSaving(false);
     setConfirmOpen(false);
@@ -167,7 +183,30 @@ export default function KepemilikanAsetPage() {
       return;
     }
 
-    toast.success("Komposisi kepemilikan aset berhasil disimpan (100%).");
+    const cabangNama =
+      branches.find((b) => b.id === selectedCabangId)?.nama_cabang ?? "Cabang";
+    const produkNama =
+      produkList.find((p) => p.id === selectedProdukId)?.nama_produk ??
+      "Produk";
+
+    await logActivity(supabase, {
+      userProfile,
+      cabangId: selectedCabangId,
+      module: "kepemilikan_aset",
+      action: "composition_change",
+      entityId: selectedProdukId,
+      entityLabel: `${produkNama} (${cabangNama})`,
+      summary: `Memperbarui komposisi kepemilikan aset ${produkNama} untuk cabang ${cabangNama}`,
+      afterData: Object.fromEntries(
+        pemilikList
+          .filter((pm) => Number(allocations[pm.id] || 0) > 0)
+          .map((pm) => [pm.nama_pemilik, Number(allocations[pm.id] || 0)])
+      ),
+    });
+
+    toast.success(
+      `Komposisi kepemilikan ${produkNama} (${cabangNama}) berhasil disimpan (100%).`
+    );
   }
 
   return (
@@ -205,38 +244,68 @@ export default function KepemilikanAsetPage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <PieChart className="h-4 w-4" />
-            Pilih Produk &amp; Alokasi Pemilik
+            Pilih Cabang, Produk, &amp; Alokasi Pemilik
           </CardTitle>
           <CardDescription>
-            Total persentase kepemilikan seluruh pemilik pada satu produk wajib
-            tepat 100% (Aturan Bisnis 11).
+            Setiap cabang memiliki otoritas komposisi dividen masing-masing.
+            Total persentase kepemilikan per produk pada satu cabang wajib tepat
+            100% (Aturan Bisnis 11).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          <div className="max-w-md space-y-1.5">
-            <Label>Produk</Label>
-            <Select
-              value={selectedProdukId}
-              items={produkList.map((p) => ({
-                value: p.id,
-                label: `${p.kode_produk} — ${p.nama_produk}`,
-              }))}
-              onValueChange={(val) => {
-                if (val) setSelectedProdukId(val);
-              }}
-              disabled={loading || produkList.length === 0}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Pilih produk" />
-              </SelectTrigger>
-              <SelectContent>
-                {produkList.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.kode_produk} &mdash; {p.nama_produk}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="grid gap-4 sm:grid-cols-2 max-w-2xl">
+            <div className="space-y-1.5">
+              <Label>Cabang</Label>
+              <Select
+                value={selectedCabangId}
+                items={branches.map((b) => ({
+                  value: b.id,
+                  label: b.nama_cabang,
+                }))}
+                onValueChange={(val) => {
+                  if (val) setSelectedCabangId(val);
+                }}
+                disabled={
+                  loading || branches.length === 0 || isLockedToBranch
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Pilih cabang" />
+                </SelectTrigger>
+                <SelectContent>
+                  {branches.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>
+                      {b.nama_cabang}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Produk</Label>
+              <Select
+                value={selectedProdukId}
+                items={produkList.map((p) => ({
+                  value: p.id,
+                  label: `${p.kode_produk} — ${p.nama_produk}`,
+                }))}
+                onValueChange={(val) => {
+                  if (val) setSelectedProdukId(val);
+                }}
+                disabled={loading || produkList.length === 0}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Pilih produk" />
+                </SelectTrigger>
+                <SelectContent>
+                  {produkList.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.kode_produk} &mdash; {p.nama_produk}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           {produkList.length === 0 || pemilikList.length === 0 ? (

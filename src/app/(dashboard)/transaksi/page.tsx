@@ -299,6 +299,7 @@ export default function TransaksiPage() {
       const { data: ownData } = await supabase
         .from("kepemilikan_aset")
         .select("produk_id, persentase")
+        .eq("cabang_id", row.cabang_id)
         .in("produk_id", produkIds);
 
       const pctByProd = new Map<string, number>();

@@ -140,7 +140,9 @@ interface StokLap {
 
 interface OwnershipLap {
   id: string;
+  cabang_id?: string | null;
   persentase: number;
+  cabang?: { nama_cabang: string } | null;
   produk?: { nama_produk: string } | null;
   pemilik?: { nama_pemilik: string } | null;
 }
@@ -228,6 +230,13 @@ export default function LaporanPage() {
         "id, total_stok, stok_rusak_maintenance, cabang(nama_cabang), produk(nama_produk, nilai_aset_per_unit)"
       );
 
+    let ownQ = supabase
+      .from("kepemilikan_aset")
+      .select(
+        "id, cabang_id, persentase, cabang(nama_cabang), produk(nama_produk), pemilik(nama_pemilik)"
+      )
+      .gt("persentase", 0);
+
     if (selectedBranchId !== "all") {
       bQ = bQ.eq("cabang_id", selectedBranchId);
       payQ = payQ.eq("cabang_id", selectedBranchId);
@@ -235,6 +244,7 @@ export default function LaporanPage() {
       phQ = phQ.eq("cabang_id", selectedBranchId);
       kasQ = kasQ.eq("cabang_id", selectedBranchId);
       stokQ = stokQ.eq("cabang_id", selectedBranchId);
+      ownQ = ownQ.eq("cabang_id", selectedBranchId);
     }
 
     const [
@@ -262,9 +272,7 @@ export default function LaporanPage() {
         .select("*, pemilik(nama_pemilik), cabang(nama_cabang)")
         .order("tanggal", { ascending: false }),
       stokQ,
-      supabase
-        .from("kepemilikan_aset")
-        .select("id, persentase, produk(nama_produk), pemilik(nama_pemilik)"),
+      ownQ,
     ]);
 
     if (bErr) toast.error("Gagal memuat laporan: " + bErr.message);
@@ -1445,6 +1453,9 @@ export default function LaporanPage() {
                   {ownershipList.map((o) => (
                     <div key={o.id} className="flex justify-between">
                       <span>
+                        {selectedBranchId === "all" && o.cabang?.nama_cabang
+                          ? `[${o.cabang.nama_cabang}] `
+                          : ""}
                         {o.produk?.nama_produk ?? "-"} &bull;{" "}
                         {o.pemilik?.nama_pemilik ?? "-"}
                       </span>

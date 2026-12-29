@@ -81,6 +81,7 @@ interface SuratRowWithCabang extends SuratKepemilikanAset {
 }
 
 interface OwnershipSummaryRow {
+  cabang_id: string;
   pemilik_id: string;
   persentase: number;
   produk?: { nama_produk: string } | null;
@@ -247,7 +248,7 @@ export function SuratKepemilikanPanel({
 
     const ownQuery = supabase
       .from("kepemilikan_aset")
-      .select("pemilik_id, persentase, produk(nama_produk)")
+      .select("cabang_id, pemilik_id, persentase, produk(nama_produk)")
       .gt("persentase", 0);
 
     const [suratRes, ownRes] = await Promise.all([suratQuery, ownQuery]);
@@ -367,9 +368,15 @@ export function SuratKepemilikanPanel({
     return generateNomorSuratKepemilikan(maxSeq + 1, safeDate);
   }
 
-  function buildOwnershipTextForPemilik(pemilikId: string): string {
+  function buildOwnershipTextForPemilik(
+    pemilikId: string,
+    cabangId?: string
+  ): string {
     const owned = ownershipRows.filter(
-      (o) => o.pemilik_id === pemilikId && Number(o.persentase) > 0
+      (o) =>
+        o.pemilik_id === pemilikId &&
+        Number(o.persentase) > 0 &&
+        (!cabangId || cabangId === "NONE" || o.cabang_id === cabangId)
     );
     if (owned.length === 0) return "";
     return owned
@@ -387,20 +394,22 @@ export function SuratKepemilikanPanel({
     const pm = pemilikList.find((p) => p.id === pemilikId);
     if (!pm) return;
 
-    const porsiAuto = buildOwnershipTextForPemilik(pemilikId);
     const modalDisetor = Number(pm.total_modal_disetor || 0);
 
-    setForm((prev) => ({
-      ...prev,
-      pemilik_id: pm.id,
-      pihak_kedua_nama: pm.nama_pemilik,
-      pihak_kedua_kontak: pm.kontak || prev.pihak_kedua_kontak,
-      rincian_porsi_text: porsiAuto || prev.rincian_porsi_text,
-      nominal_uang:
-        Number(prev.nominal_uang || 0) === 0 && modalDisetor > 0
-          ? String(modalDisetor)
-          : prev.nominal_uang,
-    }));
+    setForm((prev) => {
+      const porsiAuto = buildOwnershipTextForPemilik(pemilikId, prev.cabang_id);
+      return {
+        ...prev,
+        pemilik_id: pm.id,
+        pihak_kedua_nama: pm.nama_pemilik,
+        pihak_kedua_kontak: pm.kontak || prev.pihak_kedua_kontak,
+        rincian_porsi_text: porsiAuto || prev.rincian_porsi_text,
+        nominal_uang:
+          Number(prev.nominal_uang || 0) === 0 && modalDisetor > 0
+            ? String(modalDisetor)
+            : prev.nominal_uang,
+      };
+    });
   }
 
   function openCreateModal() {
@@ -1113,12 +1122,19 @@ export function SuratKepemilikanPanel({
                     onValueChange={(v) => {
                       const nextId = v ?? "NONE";
                       const cabangObj = branches.find((c) => c.id === nextId);
-                      setForm((p) => ({
-                        ...p,
-                        cabang_id: nextId,
-                        pihak_pertama_alamat:
-                          cabangObj?.alamat || p.pihak_pertama_alamat,
-                      }));
+                      setForm((p) => {
+                        const nextPorsi =
+                          p.pemilik_id !== "NONE"
+                            ? buildOwnershipTextForPemilik(p.pemilik_id, nextId)
+                            : "";
+                        return {
+                          ...p,
+                          cabang_id: nextId,
+                          pihak_pertama_alamat:
+                            cabangObj?.alamat || p.pihak_pertama_alamat,
+                          rincian_porsi_text: nextPorsi || p.rincian_porsi_text,
+                        };
+                      });
                     }}
                   >
                     <SelectTrigger className="h-9 text-xs">
